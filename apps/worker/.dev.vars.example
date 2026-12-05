@@ -3,6 +3,9 @@
 
 ENGINE_INTERNAL_SECRET=
 WS_TOKEN_SECRET=
+# Backblaze B2 S3-compatible media storage credentials
+B2_KEY_ID=
+B2_APPLICATION_KEY=
 # Optional Cashfree Payment Gateway credentials for UPI QR & webhook verification
 CASHFREE_CLIENT_ID=
 CASHFREE_CLIENT_SECRET=

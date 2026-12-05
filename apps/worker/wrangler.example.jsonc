@@ -24,7 +24,9 @@
     // cross-origin (apps/web, incl. its WebSocket upgrade). Defaults to "*"
     // (dev only) when unset -- for production set it here or with
     // `wrangler secret put CORS_ORIGIN`. Must include the scheme.
-    "CORS_ORIGIN": "http://localhost:3000"
+    "CORS_ORIGIN": "http://localhost:3000",
+    "B2_ENDPOINT": "https://s3.us-west-004.backblazeb2.com",
+    "B2_BUCKET": "REPLACE_WITH_B2_BUCKET"
   },
   "durable_objects": {
     "bindings": [
@@ -50,9 +52,6 @@
   // database, not an isolated local copy.
   "d1_databases": [
     { "binding": "DB", "database_name": "whatsapp-ai", "database_id": "REPLACE_WITH_D1_DATABASE_ID", "migrations_dir": "../../packages/db/migrations", "remote": true }
-  ],
-  "r2_buckets": [
-    { "binding": "MEDIA", "bucket_name": "whatsapp-ai-media" }
   ],
   // Anti-ban broadcast dispatch: each recipient is enqueued once with a
   // staggered delaySeconds (see src/broadcast.ts) instead of blasting the

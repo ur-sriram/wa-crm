@@ -18,10 +18,10 @@ Replyloom is two Cloudflare Workers that share one D1 database. Everything runs 
        │                      │                  │ Queue consumer (broadcast dispatch)                   │
        │                      │                  │ AI agent (Workers AI via AI Gateway, Vectorize, KV)   │
        ▼                      ▼                  └───────┬──────────────┬──────────────┬─────────────────┘
-   ┌───────┐              ┌──────┐                       │              │              │
-   │  D1   │◄─────────────┼──────┼───────────────────────┘              ▼              ▼
-   │SQLite │              │  R2  │◄──────────────────────────────── media        Vectorize / KV
-   └───────┘              └──────┘
+   ┌───────┐          ┌──────────────┐                   │              │              │
+   │  D1   │◄─────────┼── Backblaze  ├───────────────────┘              ▼              ▼
+   │SQLite │          │  B2 (S3)     │                                media        Vectorize / KV
+   └───────┘          └──────────────┘
 ```
 
 ## Workspaces
@@ -41,7 +41,7 @@ The two apps are **separate Workers on purpose**: you can deploy or roll back th
 |---|---|
 | **D1** (`DB`) | Everything relational: users, orgs, sessions, contacts, conversations, messages, lists, campaigns, deals, templates, webhooks, API keys, `entity_counts`. |
 | **Durable Object SQLite** | Per-number Baileys auth state (`wa_creds`, `wa_keys`) and per-session counters (pace buckets, daily caps). |
-| **R2** (`MEDIA`) | Inbound/outbound media and the media library. |
+| **Backblaze B2** (`B2_BUCKET`) | Inbound/outbound media, template gallery, user avatars, and commerce UPI QR images (via S3-compatible API). |
 | **Queues** (`BROADCAST_QUEUE`) | Broadcast dispatch, one message per recipient batch, with delays. |
 | **Vectorize** | `wa-messages` (semantic message search) and `wa-docs` (AI agent knowledge), 1024-dim `@cf/baai/bge-m3`. |
 | **KV** (`REPLY_CACHE`) | AI agent answer cache, config cache and per-conversation rate limits. |
@@ -54,7 +54,7 @@ The UI creates a session and opens `/session/:id/connect` on the engine. The `Wh
 ### Inbound message
 `messages.upsert` in the DO → `session/message-events.ts`:
 1. Upserts the contact, conversation and message in D1 (`db/sync/*`, one `db.batch` per message, resolver cache).
-2. Downloads media to R2.
+2. Downloads media to Backblaze B2.
 3. Pushes the event to every connected browser over the DO's WebSocket.
 4. In the background: signed **webhooks** (`message.received`), **semantic indexing**, then a **keyword auto-reply**, or the **AI agent** if no rule matched. Replies pass through the loop breakers.
 

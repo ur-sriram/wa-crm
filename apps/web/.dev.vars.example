@@ -13,5 +13,9 @@ WS_TOKEN_SECRET=
 # Never set this in production.
 ENGINE_LOCAL_URL=http://localhost:8787
 
+# Backblaze B2 S3-compatible media storage credentials
+B2_KEY_ID=
+B2_APPLICATION_KEY=
+
 # Optional: invitation emails are only sent when this is set (https://resend.com/api-keys)
 #RESEND_API_KEY=
