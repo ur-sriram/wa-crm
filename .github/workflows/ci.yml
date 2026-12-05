@@ -134,6 +134,8 @@ jobs:
           KV_NAMESPACE_ID: ${{ secrets.KV_NAMESPACE_ID }}
           APP_URL: ${{ vars.APP_URL }}
           ENGINE_URL: ${{ vars.ENGINE_URL }}
+          B2_BUCKET: ${{ vars.B2_BUCKET }}
+          B2_ENDPOINT: ${{ vars.B2_ENDPOINT }}
           SENTRY_DSN: ${{ vars.SENTRY_DSN }}
       # The web app must be built (vite) with the rendered .env.production
       # before `wrangler deploy` picks up its output.

@@ -19,22 +19,22 @@
 //                                      same, but encrypted client-side with
 //                                      AES-256-GCM (PBKDF2-SHA256, 600,000
 //                                      iterations via BACKUP_ENCRYPTION_KEY)
-//                                      and synced to a dedicated restricted R2
-//                                      bucket (`whatsapp-ai-backups`):
-//                                        r2://<CONFIG_R2_BUCKET>/config/config.json.enc
+//                                      and synced to Backblaze B2:
+//                                        b2://<B2_BUCKET>/config/config.json
 // `node scripts/config.mjs --encrypt-file <in> <out>`
 // `node scripts/config.mjs --decrypt-file <in> <out>`
 //                                      encrypt/decrypt arbitrary backup files
 //                                      (used by .github/workflows/d1-backup.yml)
+// `node scripts/config.mjs --upload-b2 <file> <key>`
+// `node scripts/config.mjs --prune-b2 <prefix> <days>`
+//                                      upload/prune encrypted backups in B2
 // `node scripts/config.mjs --from-env` (re)write all three from the templates
 //                                      using env vars — for CI deploys:
 //     D1_DATABASE_ID, KV_NAMESPACE_ID, APP_URL, ENGINE_URL   (required)
-//     SENTRY_DSN                                             (optional)
+//     B2_BUCKET, B2_ENDPOINT, SENTRY_DSN                     (optional)
 // `node scripts/config.mjs --check`    exit 1 if any placeholder is left
-import { spawnSync } from "node:child_process";
 import { createCipheriv, createDecipheriv, pbkdf2Sync, randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -109,46 +109,152 @@ const FILES = [
 // (which have no template — they're created by hand once).
 const BACKUP_FILES = [...FILES.map(([, dst]) => dst), "apps/web/.dev.vars", "apps/worker/.dev.vars"];
 const BACKUP_DIR = process.env.CONFIG_BACKUP_DIR ?? join(root, ".config-backup");
-// Dedicated restricted bucket separate from the Worker's media bucket (`whatsapp-ai-media`).
-const R2_BUCKET = process.env.CONFIG_R2_BUCKET ?? process.env.BACKUP_R2_BUCKET ?? "whatsapp-ai-backups";
-const LEGACY_R2_BUCKET = "whatsapp-ai-media";
-const R2_KEY = "config/config.json";
-const LEGACY_ENC_R2_KEY = "config/config.json.enc";
-const WRANGLER_BIN = join(root, "apps/worker/node_modules/wrangler/bin/wrangler.js");
+const B2_CONFIG_KEY = "config/config.json";
+const LEGACY_ENC_B2_KEY = "config/config.json.enc";
 const PLACEHOLDER = /REPLACE_WITH_[A-Z_]+|YOUR-ENGINE-WORKER/;
 
-function wrangler(args, { allowFail = false } = {}) {
-  if (!existsSync(WRANGLER_BIN)) {
-    console.error("wrangler not found — run `pnpm install` first.");
-    process.exit(1);
+function resolveEnvOrDevVars(name) {
+  const fromEnv = process.env[name];
+  if (fromEnv && fromEnv.trim().length > 0) {
+    return fromEnv.trim();
   }
-  const r = spawnSync(process.execPath, [WRANGLER_BIN, ...args], {
-    cwd: join(root, "apps/worker"),
-    encoding: "utf8",
-    env: { ...process.env, CI: "true" },
-  });
-  if (r.status !== 0) {
-    if (allowFail) return null;
-    console.error((r.stdout ?? "") + (r.stderr ?? ""));
-    console.error(`\`wrangler ${args.slice(0, 3).join(" ")}\` failed — are you logged in (\`pnpm exec wrangler login\`) and does bucket "${R2_BUCKET}" exist?`);
-    process.exit(1);
-  }
-  return r.stdout ?? "";
-}
-
-function resolveBackupEncryptionKey() {
-  if (process.env.BACKUP_ENCRYPTION_KEY && process.env.BACKUP_ENCRYPTION_KEY.trim().length > 0) {
-    return process.env.BACKUP_ENCRYPTION_KEY.trim();
-  }
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`^${escaped}=(.+)$`, "m");
   for (const rel of ["apps/worker/.dev.vars", "apps/web/.dev.vars"]) {
     const p = join(root, rel);
     if (!existsSync(p)) continue;
-    const match = readFileSync(p, "utf8").match(/^BACKUP_ENCRYPTION_KEY=(.+)$/m);
+    const match = readFileSync(p, "utf8").match(re);
     if (match?.[1]?.trim()) {
       return match[1].trim().replace(/^["']|["']$/g, "");
     }
   }
   return undefined;
+}
+
+function resolveWranglerVar(name) {
+  const fromEnv = process.env[name];
+  if (fromEnv && fromEnv.trim().length > 0) {
+    return fromEnv.trim();
+  }
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`"${escaped}":\\s*"([^"]+)"`);
+  for (const rel of ["apps/worker/wrangler.jsonc", "apps/web/wrangler.jsonc"]) {
+    const p = join(root, rel);
+    if (!existsSync(p)) continue;
+    const match = readFileSync(p, "utf8").match(re);
+    if (match?.[1] && !PLACEHOLDER.test(match[1])) {
+      return match[1].trim();
+    }
+  }
+  return undefined;
+}
+
+function resolveBackupEncryptionKey() {
+  return resolveEnvOrDevVars("BACKUP_ENCRYPTION_KEY");
+}
+
+function regionFromEndpoint(endpoint) {
+  const match = endpoint.match(/^https?:\/\/s3\.([a-z0-9-]+)\.backblazeb2\.com/i);
+  return match?.[1] ?? "us-west-004";
+}
+
+function encodeB2Key(key) {
+  return key
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+}
+
+async function createB2Client() {
+  const endpoint = (
+    process.env.BACKUP_B2_ENDPOINT ??
+    resolveWranglerVar("B2_ENDPOINT") ??
+    "https://s3.us-west-004.backblazeb2.com"
+  ).replace(/\/+$/, "");
+  const bucket =
+    process.env.BACKUP_B2_BUCKET ??
+    process.env.CONFIG_B2_BUCKET ??
+    resolveWranglerVar("B2_BUCKET");
+  const keyId = resolveEnvOrDevVars("B2_KEY_ID");
+  const appKey = resolveEnvOrDevVars("B2_APPLICATION_KEY");
+
+  const missing = [];
+  if (!bucket) missing.push("B2_BUCKET (or BACKUP_B2_BUCKET)");
+  if (!keyId) missing.push("B2_KEY_ID");
+  if (!appKey) missing.push("B2_APPLICATION_KEY");
+  if (missing.length > 0) {
+    console.error(`Missing Backblaze B2 configuration: ${missing.join(", ")}`);
+    process.exit(1);
+  }
+
+  let AwsClient;
+  for (const rel of [
+    "apps/worker/node_modules/aws4fetch/dist/aws4fetch.esm.mjs",
+    "apps/web/node_modules/aws4fetch/dist/aws4fetch.esm.mjs",
+  ]) {
+    const p = join(root, rel);
+    if (existsSync(p)) {
+      ({ AwsClient } = await import(pathToFileURL(p).href));
+      break;
+    }
+  }
+  if (!AwsClient) {
+    console.error("aws4fetch not found — run `pnpm install` first.");
+    process.exit(1);
+  }
+
+  const client = new AwsClient({
+    accessKeyId: keyId,
+    secretAccessKey: appKey,
+    service: "s3",
+    region: regionFromEndpoint(endpoint),
+  });
+
+  const urlFor = (key) => `${endpoint}/${bucket}/${encodeB2Key(key)}`;
+
+  return {
+    bucket,
+    async put(key, body, contentType = "application/octet-stream") {
+      const res = await client.fetch(urlFor(key), {
+        method: "PUT",
+        headers: { "Content-Type": contentType },
+        body,
+      });
+      if (!res.ok) {
+        throw new Error(`B2 PUT ${key} failed: ${res.status} ${res.statusText}`);
+      }
+    },
+    async getText(key) {
+      const res = await client.fetch(urlFor(key), { method: "GET" });
+      if (res.status === 404) return null;
+      if (!res.ok) {
+        throw new Error(`B2 GET ${key} failed: ${res.status} ${res.statusText}`);
+      }
+      return res.text();
+    },
+    async deleteOlderThan(prefix, retentionDays) {
+      const cutoffMs = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
+      const listUrl = `${endpoint}/${bucket}?list-type=2&prefix=${encodeURIComponent(prefix)}`;
+      const res = await client.fetch(listUrl, { method: "GET" });
+      if (!res.ok) {
+        throw new Error(`B2 ListObjectsV2 failed: ${res.status} ${res.statusText}`);
+      }
+      const xml = await res.text();
+      let deleted = 0;
+      for (const match of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
+        const block = match[1];
+        const key = block.match(/<Key>([^<]+)<\/Key>/)?.[1];
+        const lastMod = block.match(/<LastModified>([^<]+)<\/LastModified>/)?.[1];
+        if (!key || !lastMod) continue;
+        const ts = Date.parse(lastMod);
+        if (Number.isFinite(ts) && ts < cutoffMs) {
+          const delRes = await client.fetch(urlFor(key), { method: "DELETE" });
+          if (delRes.ok || delRes.status === 404) deleted++;
+        }
+      }
+      return deleted;
+    },
+  };
 }
 
 function restoreMissing() {
@@ -166,7 +272,7 @@ function restoreMissing() {
   return n;
 }
 
-function runCli() {
+async function runCli() {
   const flags = process.argv.slice(2);
   const cloud = flags.includes("--cloud");
   const allowUnencrypted = flags.includes("--allow-unencrypted");
@@ -209,6 +315,32 @@ function runCli() {
     process.exit(0);
   }
 
+  if (mode === "--upload-b2") {
+    const [, localPath, objectKey] = positional;
+    if (!localPath || !objectKey) {
+      console.error("Usage: node scripts/config.mjs --upload-b2 <localFile> <objectKey>");
+      process.exit(1);
+    }
+    const b2 = await createB2Client();
+    const bytes = readFileSync(localPath);
+    await b2.put(objectKey, bytes, "application/json");
+    console.log(`Uploaded ${localPath} to b2://${b2.bucket}/${objectKey}`);
+    process.exit(0);
+  }
+
+  if (mode === "--prune-b2") {
+    const [, prefix, daysRaw] = positional;
+    const days = Number(daysRaw);
+    if (!prefix || !Number.isFinite(days) || days <= 0) {
+      console.error("Usage: node scripts/config.mjs --prune-b2 <prefix> <retentionDays>");
+      process.exit(1);
+    }
+    const b2 = await createB2Client();
+    const deleted = await b2.deleteOlderThan(prefix, days);
+    console.log(`Pruned ${deleted} expired object(s) under b2://${b2.bucket}/${prefix} (>${days}d)`);
+    process.exit(0);
+  }
+
   if (mode === "--backup") {
     let n = 0;
     for (const rel of BACKUP_FILES) {
@@ -234,81 +366,59 @@ function runCli() {
         const p = join(root, rel);
         if (existsSync(p)) files[rel] = readFileSync(p).toString("base64");
       }
-      const tmp = mkdtempSync(join(tmpdir(), "replyloom-config-"));
-      try {
-        // Ensure the dedicated restricted backup bucket exists so upgrading users don't have to re-run setup.sh.
-        wrangler(["r2", "bucket", "create", R2_BUCKET], { allowFail: true });
-        const plainBlob = JSON.stringify({ savedAt: new Date().toISOString(), files });
-        if (!key || key.length < 12) {
-          console.error(
-            "BACKUP_ENCRYPTION_KEY (12+ chars) is not set. Refusing to upload your .dev.vars secrets unencrypted.\n" +
-              "Set it in your shell (keep a copy outside this backup, e.g. a password manager), or pass --allow-unencrypted.",
-          );
-          if (!allowUnencrypted) process.exit(1);
-        }
-        const encrypt = key && key.length >= 12;
-        const payload = encrypt ? encryptBackupPayload(plainBlob, key) : plainBlob;
-        const encryptedLabel = encrypt ? "AES-256-GCM encrypted" : "UNENCRYPTED (--allow-unencrypted)";
-        const tmpFile = join(tmp, "config.json");
-        writeFileSync(tmpFile, payload, { mode: 0o600 });
-        wrangler(["r2", "object", "put", `${R2_BUCKET}/${R2_KEY}`, "--file", tmpFile, "--remote"]);
-        if (R2_BUCKET !== LEGACY_R2_BUCKET) {
-          if (wrangler(["r2", "object", "delete", `${LEGACY_R2_BUCKET}/${R2_KEY}`, "--remote"], { allowFail: true }) !== null) {
-            console.log(`Removed the old unencrypted copy at r2://${LEGACY_R2_BUCKET}/${R2_KEY}`);
-          }
-        }
-        console.log(`Uploaded ${encryptedLabel} backup (${Object.keys(files).length} files) to r2://${R2_BUCKET}/${R2_KEY}`);
-      } finally {
-        rmSync(tmp, { recursive: true, force: true });
+      const plainBlob = JSON.stringify({ savedAt: new Date().toISOString(), files });
+      if (!key || key.length < 12) {
+        console.error(
+          "BACKUP_ENCRYPTION_KEY (12+ chars) is not set. Refusing to upload your .dev.vars secrets unencrypted.\n" +
+            "Set it in your shell (keep a copy outside this backup, e.g. a password manager), or pass --allow-unencrypted.",
+        );
+        if (!allowUnencrypted) process.exit(1);
       }
+      const encrypt = key && key.length >= 12;
+      const payload = encrypt ? encryptBackupPayload(plainBlob, key) : plainBlob;
+      const encryptedLabel = encrypt ? "AES-256-GCM encrypted" : "UNENCRYPTED (--allow-unencrypted)";
+      const b2 = await createB2Client();
+      await b2.put(B2_CONFIG_KEY, payload, "application/json");
+      console.log(`Uploaded ${encryptedLabel} backup (${Object.keys(files).length} files) to b2://${b2.bucket}/${B2_CONFIG_KEY}`);
     }
     process.exit(0);
   }
 
   if (mode === "--restore") {
     if (cloud) {
-      const tmp = mkdtempSync(join(tmpdir(), "replyloom-config-"));
-      try {
-        const tmpFile = join(tmp, "config.json");
-        let sourceRef = `${R2_BUCKET}/${R2_KEY}`;
-        const candidates = [
-          `${R2_BUCKET}/${R2_KEY}`,
-          `${R2_BUCKET}/${LEGACY_ENC_R2_KEY}`,
-          `${LEGACY_R2_BUCKET}/${R2_KEY}`,
-        ];
-        let fetched = false;
-        for (const candidate of candidates) {
-          if (wrangler(["r2", "object", "get", candidate, "--file", tmpFile, "--remote"], { allowFail: true }) !== null && existsSync(tmpFile)) {
-            sourceRef = candidate;
-            fetched = true;
-            break;
-          }
+      const b2 = await createB2Client();
+      let sourceKey = B2_CONFIG_KEY;
+      let rawText = null;
+      for (const candidate of [B2_CONFIG_KEY, LEGACY_ENC_B2_KEY]) {
+        const text = await b2.getText(candidate);
+        if (text !== null) {
+          sourceKey = candidate;
+          rawText = text;
+          break;
         }
-        if (!fetched) {
-          console.error(`Could not find cloud config backup in r2://${R2_BUCKET}/${R2_KEY} (or legacy r2://${LEGACY_R2_BUCKET}/${R2_KEY}).`);
+      }
+      if (rawText === null) {
+        console.error(`Could not find cloud config backup in b2://${b2.bucket}/${B2_CONFIG_KEY}.`);
+        process.exit(1);
+      }
+      const raw = JSON.parse(rawText);
+      let blob = raw;
+      if (raw.encrypted === true) {
+        const key = resolveBackupEncryptionKey();
+        if (!key) {
+          console.error("Backup in B2 is encrypted. Set BACKUP_ENCRYPTION_KEY before running `--restore --cloud`.");
           process.exit(1);
         }
-        const raw = JSON.parse(readFileSync(tmpFile, "utf8"));
-        let blob = raw;
-        if (raw.encrypted === true) {
-          const key = resolveBackupEncryptionKey();
-          if (!key) {
-            console.error("Backup in R2 is encrypted. Set BACKUP_ENCRYPTION_KEY before running `--restore --cloud`.");
-            process.exit(1);
-          }
-          blob = JSON.parse(decryptBackupPayload(raw, key).toString("utf8"));
-        }
-        for (const [rel, b64] of Object.entries(blob.files ?? {})) {
-          const dst = join(BACKUP_DIR, rel);
-          mkdirSync(dirname(dst), { recursive: true });
-          writeFileSync(dst, Buffer.from(b64, "base64"), { mode: 0o600 });
-        }
-        console.log(
-          `Downloaded backup from r2://${sourceRef} (saved ${blob.savedAt ?? raw.savedAt ?? "?"}) into ${relative(root, BACKUP_DIR) || BACKUP_DIR}`,
-        );
-      } finally {
-        rmSync(tmp, { recursive: true, force: true });
+        blob = JSON.parse(decryptBackupPayload(raw, key).toString("utf8"));
       }
+      for (const [rel, b64] of Object.entries(blob.files ?? {})) {
+        const dst = join(BACKUP_DIR, rel);
+        mkdirSync(dirname(dst), { recursive: true });
+        writeFileSync(dst, Buffer.from(b64, "base64"), { mode: 0o600 });
+      }
+      console.log(
+        `Downloaded backup from b2://${b2.bucket}/${sourceKey} (saved ${blob.savedAt ?? raw.savedAt ?? "?"}) into ${relative(root, BACKUP_DIR) || BACKUP_DIR}`,
+      );
     }
     const n = restoreMissing();
     console.log(n ? `Restored ${n} file(s).` : "Nothing to restore — local config is already complete.");
@@ -346,6 +456,8 @@ function runCli() {
         src = set(src, "BETTER_AUTH_URL", app);
         src = set(src, "VITE_ENGINE_URL", engine);
         src = set(src, "CORS_ORIGIN", app);
+        if (process.env.B2_BUCKET) src = set(src, "B2_BUCKET", process.env.B2_BUCKET);
+        if (process.env.B2_ENDPOINT) src = set(src, "B2_ENDPOINT", process.env.B2_ENDPOINT);
       } else {
         src = src
           .replace(/^VITE_ENGINE_URL=.*$/m, `VITE_ENGINE_URL=${engine}`)
