@@ -8,6 +8,7 @@ import {
   inArray,
   inventoryMovements,
   ne,
+  normalizeProductQuery,
   or,
   parseSkuTokens,
   products,
@@ -264,11 +265,10 @@ export async function searchProducts(
       .all();
     const variantProductIds = [...new Set(matchingVariantRows.map((v) => v.productId))];
 
-    const tokens = rawQuery
-      .split(/\s+/)
-      .map((t) => t.trim())
-      .filter((t) => t.length >= 2)
-      .slice(0, 5);
+    // "do u have hotbox" -> "hotbox"; keep SKUs verbatim. Match any token
+    // (not all) so incidental filler never suppresses a real product name.
+    const normalized = normalizeProductQuery(rawQuery);
+    const tokens = normalized ? normalized.split(" ") : [rawQuery];
     const tokenConds = tokens.map((tok) => {
       const pat = escapeLike(tok);
       return or(
@@ -282,7 +282,15 @@ export async function searchProducts(
       )!;
     });
 
-    const textSearch = tokenConds.length > 0 ? and(...tokenConds)! : sql`${products.name} LIKE ${escapeLike(rawQuery)} ESCAPE '\\'`;
+    // Colloquial compound words ("hotbox") must still find "Hot Box" rows.
+    const compact = normalized.replace(/[^a-z0-9]/gi, "");
+    if (compact.length >= 3) {
+      tokenConds.push(
+        sql`lower(replace(${products.name}, ' ', '')) LIKE ${escapeLike(compact)} ESCAPE '\\'`,
+      );
+    }
+
+    const textSearch = or(...tokenConds)!;
     if (variantProductIds.length > 0) {
       conds.push(or(textSearch, inArray(products.id, variantProductIds))!);
     } else {

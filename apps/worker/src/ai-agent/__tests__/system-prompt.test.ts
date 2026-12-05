@@ -15,10 +15,12 @@ const baseConfig: AgentConfig = {
 };
 
 describe("buildSystemPrompt", () => {
-  it("includes greeting instructions when no context is provided", () => {
+  it("scopes greeting instructions and requires tools for product questions when no context is provided", () => {
     const prompt = buildSystemPrompt(baseConfig, [], false);
-    expect(prompt).toContain("greeting");
-    expect(prompt).toContain("warmly");
+    expect(prompt).toContain("greetings, thanks and confirmations only");
+    expect(prompt).toContain("naturally and briefly");
+    expect(prompt).toContain("MUST call a tool before answering");
+    expect(prompt).toContain("never reply with a greeting instead of an answer");
     expect(prompt).toContain("Acme Co");
   });
 

@@ -1,6 +1,17 @@
 import type { AgentConfig, AgentContext, AgentEnv, AgentInput, AgentReply, RetrievedChunk, ToolSchema } from "./types";
 import { classifyIntent, redactSensitive, shouldEscalateToHuman } from "./guardrails";
-import { and, commerceSettings, createDb, eq, desc, messages, shoppingSessions } from "@workspace/db";
+import {
+  and,
+  commerceSettings,
+  createDb,
+  eq,
+  desc,
+  formatMoney,
+  hasProductIntent,
+  messages,
+  normalizeProductQuery,
+  shoppingSessions,
+} from "@workspace/db";
 import { retrieveContext } from "./rag";
 import { buildSystemPrompt } from "./system-prompt";
 import { cachePrefixes } from "./config";
@@ -17,8 +28,63 @@ const THREAD_MESSAGE_LIMIT = 8;
 
 const NO_INFO_REPLY =
   "I don't have that information on hand. I'll flag this for a team member to follow up with you.";
+const GREETING_REPLY = "Hi! How can I help you today?";
 const CLARIFY_REPLY =
-  "Hey! How can I help you today?";
+  "I can help with products, orders and store questions — tell me what you're looking for or share a product code (e.g. PLS-0214).";
+
+/** Greetings stay greetings; other small talk must not get a canned greeting. */
+function isGreeting(message: string): boolean {
+  return /^(?:hi+|hello|hey|hiya|good (?:morning|afternoon|evening))\b[\s!.,?]*$/i.test(message.trim());
+}
+
+interface ProductSearchToolResult {
+  count?: number;
+  products?: Array<{
+    sku?: string;
+    name?: string;
+    price?: string;
+    priceInr?: number;
+    stockStatus?: string;
+    hasVariants?: boolean;
+  }>;
+}
+
+/**
+ * Turns a `search_products` tool result into plain WhatsApp text. Returns
+ * null when the tool found nothing (or failed), so callers can keep their
+ * normal hand-off/clarify behaviour.
+ */
+export function formatProductSearchReply(raw: string, limit = 5): string | null {
+  let parsed: ProductSearchToolResult;
+  try {
+    parsed = JSON.parse(raw) as ProductSearchToolResult;
+  } catch {
+    return null;
+  }
+  const items = Array.isArray(parsed.products) ? parsed.products.slice(0, limit) : [];
+  if (items.length === 0) return null;
+
+  const lines = items.map((item, index) => {
+    const price =
+      item.price ??
+      (typeof item.priceInr === "number" ? formatMoney(Math.round(item.priceInr * 100)) : "price on request");
+    const stock =
+      item.stockStatus === "in_stock"
+        ? "in stock"
+        : item.stockStatus === "low_stock"
+          ? "limited stock"
+          : item.stockStatus === "out_of_stock"
+            ? "out of stock"
+            : "availability on request";
+    const variants = item.hasVariants ? " — multiple sizes" : "";
+    return `${index + 1}. ${item.name ?? "Product"} (${item.sku ?? "—"}) — ${price}, ${stock}${variants}`;
+  });
+  const firstSku = items[0]?.sku;
+  const hint = firstSku
+    ? `\nReply with a product code (e.g. ${firstSku}) to check sizes and stock, or say "catalogue" for more.`
+    : "";
+  return `Yes — here's what we have:\n${lines.join("\n")}${hint}`;
+}
 
 /**
  * The full agent pipeline for one inbound customer message:
@@ -114,6 +180,31 @@ export async function handleAgentMessage(
       if (shouldEscalateToHuman(message)) {
         await registry.run("escalate_to_human", { reason: `Customer requested help from a human or expressed frustration: ${message}` }, ctx);
         return { text: NO_INFO_REPLY, usedTools: ["escalate_to_human"], usedContext: [], blocked: false, cached: false, mediaAttachments };
+      }
+      // The model is allowed to skip tools for greetings, but NOT for product
+      // questions. Run the deterministic catalogue lookup ourselves so a
+      // "do u have hotbox" never collapses into a generic greeting just
+      // because the model omitted a tool call.
+      if (hasProductIntent(message)) {
+        const toolResult = await registry.run(
+          "search_products",
+          { query: normalizeProductQuery(message) },
+          ctx,
+        );
+        const productReply = formatProductSearchReply(toolResult);
+        if (productReply) {
+          return {
+            text: productReply,
+            usedTools: [...new Set([...usedTools, "search_products"])],
+            usedContext: [],
+            blocked: false,
+            cached: false,
+            mediaAttachments,
+          };
+        }
+      }
+      if (isGreeting(message)) {
+        return { text: text || GREETING_REPLY, usedTools, usedContext: [], blocked: false, cached: false, mediaAttachments };
       }
       return { text: text || CLARIFY_REPLY, usedTools, usedContext: [], blocked: false, cached: false, mediaAttachments };
     }
