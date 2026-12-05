@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { applySafeMediaHeaders, isAllowedUploadMime, isInlineSafeMime, assertSafeOutboundUrl } from "@workspace/db";
+import {
+  applySafeMediaHeaders,
+  isAllowedUploadMime,
+  isInlineSafeMime,
+  isSafeMediaKey,
+  isWorkspaceMediaKey,
+  assertSafeOutboundUrl,
+} from "@workspace/db";
 import { scrubSentryEvent } from "@workspace/db/sentry-scrub";
 
 describe("media safety", () => {
@@ -26,6 +33,19 @@ describe("media safety", () => {
     expect(h.get("Content-Type")).toBe("image/jpeg");
     expect(h.get("Content-Disposition")).toBeNull();
     expect(isInlineSafeMime("audio/ogg; codecs=opus")).toBe(true);
+  });
+
+  it("scopes workspace and commerce media keys safely", () => {
+    expect(isWorkspaceMediaKey("ws-1/sess-1/msg-1.jpg", "ws-1")).toBe(true);
+    expect(isWorkspaceMediaKey("ws-1/templates/abc.pdf", "ws-1")).toBe(true);
+    expect(isWorkspaceMediaKey("commerce/ws-1/qr/ord-1/CF_1.png", "ws-1")).toBe(true);
+
+    expect(isWorkspaceMediaKey("ws-2/sess-1/msg-1.jpg", "ws-1")).toBe(false);
+    expect(isWorkspaceMediaKey("commerce/ws-2/qr/ord-1/CF_1.png", "ws-1")).toBe(false);
+    expect(isWorkspaceMediaKey("user-avatars/u-1/a.jpg", "ws-1")).toBe(false);
+    expect(isWorkspaceMediaKey("config/config.json", "ws-1")).toBe(false);
+    expect(isWorkspaceMediaKey("backups/d1.sql", "ws-1")).toBe(false);
+    expect(isSafeMediaKey("ws-1/../ws-2/a.jpg")).toBe(false);
   });
 });
 
