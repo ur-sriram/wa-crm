@@ -1,7 +1,16 @@
 import { createServerFn } from "@tanstack/react-start"
 import { env } from "cloudflare:workers"
 import { createB2Storage } from "@/lib/b2-storage"
-import { applySafeMediaHeaders } from "@workspace/db"
+import {
+  and,
+  applySafeMediaHeaders,
+  createDb,
+  eq,
+  isSafeMediaKey,
+  isWorkspaceMediaKey,
+  member,
+  parseUserAvatarKey,
+} from "@workspace/db"
 import { getCurrentUser, requireCurrentPermission } from "./auth"
 import { callEngine, readEngineJson } from "./wa-engine"
 
@@ -601,36 +610,70 @@ export const serverToggleGroupEphemeral = createServerFn({ method: "POST" })
   })
 
 export async function proxyWorkspaceMedia(request: Request): Promise<Response> {
-  const workspaceId = await requireWorkspace()
+  const auth = await getCurrentUser()
+  if (!auth) return new Response("Unauthorized", { status: 401 })
+
   const key = new URL(request.url).searchParams.get("key")
   if (!key) return new Response("Missing media key", { status: 400 })
-  // Same ownership rule as the engine: keys embed the workspace id as the
-  // first segment. Read R2 directly (this Worker has the MEDIA binding) --
-  // was web -> engine -> R2, two Worker hops per image.
-  if (!key.startsWith(`${workspaceId}/`) || key.includes("..")) {
+  if (!isSafeMediaKey(key)) return new Response("Forbidden", { status: 403 })
+
+  const avatarTarget = parseUserAvatarKey(key)
+  if (avatarTarget) {
+    if (avatarTarget.userId !== auth.user.id) {
+      if (!auth.workspaceId) return new Response("Forbidden", { status: 403 })
+      const db = createDb(env.DB)
+      const teammate = await db
+        .select({ id: member.id })
+        .from(member)
+        .where(
+          and(
+            eq(member.userId, avatarTarget.userId),
+            eq(member.organizationId, auth.workspaceId)
+          )
+        )
+        .get()
+      if (!teammate) return new Response("Forbidden", { status: 403 })
+    }
+  } else if (!auth.workspaceId || !isWorkspaceMediaKey(key, auth.workspaceId)) {
     return new Response("Forbidden", { status: 403 })
   }
 
   const etag = request.headers.get("If-None-Match")
-  const object = await createB2Storage(env as any).get(key, etag ? { onlyIf: { etagDoesNotMatch: etag.replace(/"/g, "") } } : undefined)
+  const object = await createB2Storage(env).get(
+    key,
+    etag ? { onlyIf: { etagDoesNotMatch: etag.replace(/"/g, "") } } : undefined
+  )
   if (!object) {
-    // Fallback via the engine: in local dev the web and engine Workers keep
-    // separate local R2 state, so an object the engine stored isn't here.
-    const response = await callEngine(`/media/${encodeURIComponent(key)}`, workspaceId, { method: "GET" })
-    if (!response.ok) return new Response("Media unavailable", { status: response.status })
-    const fallbackHeaders = new Headers(response.headers)
-    fallbackHeaders.delete("Access-Control-Allow-Origin")
-    fallbackHeaders.set("Cache-Control", "private, max-age=31536000, immutable")
-    applySafeMediaHeaders(fallbackHeaders)
-    return new Response(response.body, { status: 200, headers: fallbackHeaders })
+    // Workspace media may fall back to the engine if stored locally by it;
+    // user-avatars are stored exclusively by apps/web.
+    if (!avatarTarget && auth.workspaceId) {
+      const response = await callEngine(
+        `/media/${encodeURIComponent(key)}`,
+        auth.workspaceId,
+        { method: "GET" }
+      )
+      if (response.ok) {
+        const fallbackHeaders = new Headers(response.headers)
+        fallbackHeaders.delete("Access-Control-Allow-Origin")
+        fallbackHeaders.set("Cache-Control", "private, max-age=31536000, immutable")
+        applySafeMediaHeaders(fallbackHeaders)
+        return new Response(response.body, { status: 200, headers: fallbackHeaders })
+      }
+      return new Response("Media unavailable", { status: response.status })
+    }
+    return new Response("Media unavailable", { status: 404 })
   }
 
   const headers = new Headers()
-  object.writeHttpMetadata(headers)
   headers.set("ETag", object.httpEtag)
   headers.set("Cache-Control", "private, max-age=31536000, immutable")
+  if (object.notModified || object.body === null) {
+    headers.set("X-Content-Type-Options", "nosniff")
+    headers.set("Cross-Origin-Resource-Policy", "same-origin")
+    return new Response(null, { status: 304, headers })
+  }
+
+  object.writeHttpMetadata(headers)
   applySafeMediaHeaders(headers)
-  // onlyIf matched (client already has it): R2 returns metadata without a body.
-  if (!("body" in object)) return new Response(null, { status: 304, headers })
   return new Response(object.body, { status: 200, headers })
 }

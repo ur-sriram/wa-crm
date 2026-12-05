@@ -1,4 +1,4 @@
-import { createDb, and, eq, sql, applySafeMediaHeaders, isAllowedUploadMime, normalizeMime, waSessions, conversations, messages, broadcastCampaigns, contacts, agentConfigs, agentWebhookTools } from "@workspace/db";
+import { createDb, and, eq, sql, applySafeMediaHeaders, isAllowedUploadMime, isWorkspaceMediaKey, normalizeMime, waSessions, conversations, messages, broadcastCampaigns, contacts, agentConfigs, agentWebhookTools } from "@workspace/db";
 import {
   startCampaign,
   handleBroadcastBatch
@@ -331,14 +331,12 @@ async function route(request: Request, env: Env): Promise<Response> {
   }
 
   // ── GET /media/:key (key may contain slashes) ──
-  // Streams a stored WhatsApp media object straight out of R2. Access is
-  // scoped to objects owned by the caller's workspace (keys embed the
-  // workspace id as their first segment, see src/media.ts).
+  // Streams a stored WhatsApp media object straight out of Backblaze B2.
+  // Access is scoped to objects owned by the caller's workspace.
   if (request.method === "GET" && url.pathname.startsWith("/media/")) {
     const key = decodeURIComponent(url.pathname.slice("/media/".length));
     if (!key) return new Response("Not found", { status: 404 });
-    if (key.startsWith("config/") || key.startsWith("backups/") || key.includes("..")) return forbidden();
-    if (!key.startsWith(`${caller.workspaceId}/`)) return forbidden();
+    if (!isWorkspaceMediaKey(key, caller.workspaceId)) return forbidden();
     const object = await createB2Storage(env).get(key);
     if (!object) return new Response("Not found", { status: 404 });
     const headers = new Headers();
@@ -358,8 +356,7 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (request.method === "DELETE" && url.pathname.startsWith("/media/")) {
     const key = decodeURIComponent(url.pathname.slice("/media/".length));
     if (!key) return Response.json({ ok: false, error: "Missing key" }, { status: 400 });
-    if (key.startsWith("config/") || key.startsWith("backups/") || key.includes("..")) return forbidden();
-    if (!key.startsWith(`${caller.workspaceId}/`)) return forbidden();
+    if (!isWorkspaceMediaKey(key, caller.workspaceId)) return forbidden();
     await createB2Storage(env).delete(key);
     return Response.json({ ok: true });
   }

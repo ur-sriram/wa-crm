@@ -24,6 +24,81 @@ export function isInlineSafeMime(mime: string | null | undefined): boolean {
   return INLINE_SAFE.test(normalizeMime(mime));
 }
 
+/**
+ * Rejects empty keys, leading slashes, path traversal segments, and internal
+ * backup/config prefixes.
+ */
+export function isSafeMediaKey(key: string): boolean {
+  if (!key || key.startsWith("/") || key.includes("..") || key.includes("\\")) {
+    return false;
+  }
+  const segments = key.split("/");
+  if (segments.some((s) => s === "" || s === "." || s === "..")) {
+    return false;
+  }
+  if (key.startsWith("config/") || key.startsWith("backups/")) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Checks whether a key belongs to `workspaceId`, including both standard
+ * `<workspaceId>/...` media and `commerce/<workspaceId>/...` QR/order assets.
+ */
+export function isWorkspaceMediaKey(key: string, workspaceId: string): boolean {
+  if (!workspaceId || !isSafeMediaKey(key)) return false;
+  return key.startsWith(`${workspaceId}/`) || key.startsWith(`commerce/${workspaceId}/`);
+}
+
+/**
+ * Parses `user-avatars/<userId>/<filename>` keys, returning null for any other
+ * key shape.
+ */
+export function parseUserAvatarKey(key: string): { userId: string } | null {
+  if (!isSafeMediaKey(key)) return null;
+  const parts = key.split("/");
+  if (parts.length !== 3 || parts[0] !== "user-avatars" || !parts[1] || !parts[2]) {
+    return null;
+  }
+  return { userId: parts[1] };
+}
+
+/**
+ * Extracts a `user-avatars/<userId>/<filename>` key from `/api/media?key=...`,
+ * legacy `/media/...`, or a raw key, optionally asserting ownership.
+ */
+export function extractUserAvatarKey(
+  imageUrl: string | null | undefined,
+  expectedUserId?: string,
+): string | null {
+  if (!imageUrl) return null;
+  const trimmed = imageUrl.trim();
+  if (!trimmed) return null;
+
+  let key: string | null = null;
+  if (trimmed.startsWith("user-avatars/")) {
+    key = trimmed;
+  } else {
+    try {
+      const parsed = new URL(trimmed, "http://localhost");
+      if (parsed.pathname === "/api/media") {
+        key = parsed.searchParams.get("key");
+      } else if (parsed.pathname.startsWith("/media/")) {
+        key = decodeURIComponent(parsed.pathname.slice("/media/".length));
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  if (!key) return null;
+  const parsedKey = parseUserAvatarKey(key);
+  if (!parsedKey) return null;
+  if (expectedUserId && parsedKey.userId !== expectedUserId) return null;
+  return key;
+}
+
 /** Hardens a media response in place. Call AFTER copying the stored metadata. */
 export function applySafeMediaHeaders(headers: Headers): Headers {
   const mime = normalizeMime(headers.get("Content-Type"));

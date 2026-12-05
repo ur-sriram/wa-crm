@@ -9,25 +9,31 @@ export interface B2Env {
 
 export interface B2Object {
   body: ReadableStream<Uint8Array> | null;
+  notModified?: boolean;
   httpEtag: string;
   httpMetadata: {
     contentType?: string;
   };
-  writeHttpMetadata(headers: Headers): void;
-  arrayBuffer(): Promise<ArrayBuffer>;
+  writeHttpMetadata: (headers: Headers) => void;
+  arrayBuffer: () => Promise<ArrayBuffer>;
 }
 
 export interface B2Storage {
-  get(
+  get: (
     key: string,
     options?: { onlyIf?: { etagDoesNotMatch?: string } },
-  ): Promise<B2Object | null>;
-  put(
+  ) => Promise<B2Object | null>;
+  put: (
     key: string,
     value: ArrayBuffer | ArrayBufferView | ReadableStream | string,
     options?: { httpMetadata?: { contentType?: string } },
-  ): Promise<void>;
-  delete(key: string): Promise<void>;
+  ) => Promise<void>;
+  delete: (key: string) => Promise<void>;
+}
+
+function regionFromEndpoint(endpoint: string): string {
+  const match = endpoint.match(/^https?:\/\/s3\.([a-z0-9-]+)\.backblazeb2\.com/i);
+  return match?.[1] ?? "us-west-004";
 }
 
 function encodeKey(key: string): string {
@@ -37,16 +43,20 @@ function encodeKey(key: string): string {
     .join("/");
 }
 
-export function createB2Storage(env: B2Env): B2Storage {
+export function createB2Storage(env: Partial<B2Env>): B2Storage {
+  if (!env.B2_ENDPOINT || !env.B2_BUCKET || !env.B2_KEY_ID || !env.B2_APPLICATION_KEY) {
+    throw new Error("Backblaze B2 storage is not configured.");
+  }
   const endpoint = env.B2_ENDPOINT.replace(/\/+$/, "");
+  const bucket = env.B2_BUCKET;
   const client = new AwsClient({
     accessKeyId: env.B2_KEY_ID,
     secretAccessKey: env.B2_APPLICATION_KEY,
     service: "s3",
-    region: "us-west-004",
+    region: regionFromEndpoint(endpoint),
   });
 
-  const urlFor = (key: string) => `${endpoint}/${env.B2_BUCKET}/${encodeKey(key)}`;
+  const urlFor = (key: string) => `${endpoint}/${bucket}/${encodeKey(key)}`;
 
   return {
     async get(key, options) {
@@ -61,6 +71,7 @@ export function createB2Storage(env: B2Env): B2Storage {
       if (res.status === 304) {
         return {
           body: null,
+          notModified: true,
           httpEtag: res.headers.get("etag") ?? etag ?? "",
           httpMetadata: {
             contentType: res.headers.get("content-type") ?? undefined,
