@@ -206,6 +206,14 @@ export function applyRealtimeEvent(
         queryKey: ["scheduled-messages", workspaceId],
       })
       break
+    case "commerce-update":
+      queryClient.invalidateQueries({ queryKey: ["orders", workspaceId] })
+      queryClient.invalidateQueries({ queryKey: ["order-detail", workspaceId] })
+      queryClient.invalidateQueries({ queryKey: ["products", workspaceId] })
+      queryClient.invalidateQueries({ queryKey: ["inventory-stock", workspaceId] })
+      queryClient.invalidateQueries({ queryKey: ["customers", workspaceId] })
+      queryClient.invalidateQueries({ queryKey: ["dashboard-overview", workspaceId] })
+      break
     case "socket-open":
       // Reconnect after a drop: one catch-up read for whatever arrived
       // while we were offline (the first open of a session skips this
@@ -215,6 +223,8 @@ export function applyRealtimeEvent(
           queryKey: ["conversations", workspaceId],
         })
         queryClient.invalidateQueries({ queryKey: ["messages"] })
+        queryClient.invalidateQueries({ queryKey: ["orders", workspaceId] })
+        queryClient.invalidateQueries({ queryKey: ["dashboard-overview", workspaceId] })
       }
       break
   }

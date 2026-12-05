@@ -16,6 +16,7 @@ import {
   agentWebhookTools,
 } from "@workspace/db";
 import type { AgentContext, AgentEnv, ToolDefinition, ToolSchema } from "./types";
+import { registerCommerceTools } from "./commerce-tools";
 
 /**
  * Central place to register shipped tools. Each tool is self-contained
@@ -64,6 +65,7 @@ export function buildDefaultRegistry(): ToolRegistry {
   registry.register(recentConversationTool);
   registry.register(lookupDealsTool);
   registry.register(escalateToHumanTool);
+  registerCommerceTools(registry);
   return registry;
 }
 

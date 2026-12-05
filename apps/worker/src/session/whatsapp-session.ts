@@ -486,12 +486,12 @@ export class WhatsAppSession implements DurableObject {
   }
 
   /** Auto-reply loop breaker + pace (used by processLiveMessage). */
-  private allowAutoReply(jid: string): boolean {
+  private allowAutoReply(jid: string, interactive = false): boolean {
     if (this.failureBreaker.check() > 0) {
       this.log("warn", "outbound guard: auto-reply suppressed (failure breaker open)");
       return false;
     }
-    if (!this.autoReplyLimiter.allow(jid)) {
+    if (!this.autoReplyLimiter.allow(jid, Date.now(), interactive)) {
       this.log("warn", "outbound guard: auto-reply suppressed (per-contact / hourly limit)");
       return false;
     }

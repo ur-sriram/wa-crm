@@ -34,6 +34,14 @@ export const COUNTER = {
   deals: "deals", // pipeline stage
   dealsValue: "deals_value", // pipeline stage (sum of value_cents)
   notes: "notes", // contact
+  customers: "customers", // workspace
+  products: "products", // workspace (non-archived)
+  productsLowStock: "products_low_stock", // workspace (active & stock <= threshold)
+  orders: "orders", // workspace
+  ordersPendingPayment: "orders_pending_payment", // workspace
+  ordersProcessing: "orders_processing", // workspace
+  ordersDelivered: "orders_delivered", // workspace
+  ordersCancelled: "orders_cancelled", // workspace
 } as const
 
 export type CounterName = (typeof COUNTER)[keyof typeof COUNTER]

@@ -53,6 +53,7 @@ import {
   TimerIcon,
   PencilIcon,
 } from "lucide-react"
+import { InboxCustomerCard } from "@/features/contacts/components/inbox-customer-card"
 import {
   getContactTags,
   getContactNotes,
@@ -892,6 +893,11 @@ export function ContactInfoPanel({
           View full contact record
         </Button>
       )}
+
+      <InboxCustomerCard
+        workspaceId={workspaceId}
+        phoneNumber={conversation.contactPhone ?? conversation.contactJid}
+      />
 
       <Separator />
 

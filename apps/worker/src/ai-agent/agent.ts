@@ -1,6 +1,6 @@
 import type { AgentConfig, AgentContext, AgentEnv, AgentInput, AgentReply, RetrievedChunk, ToolSchema } from "./types";
 import { classifyIntent, redactSensitive, shouldEscalateToHuman } from "./guardrails";
-import { createDb, eq, desc, messages } from "@workspace/db";
+import { and, commerceSettings, createDb, eq, desc, messages, shoppingSessions } from "@workspace/db";
 import { retrieveContext } from "./rag";
 import { buildSystemPrompt } from "./system-prompt";
 import { cachePrefixes } from "./config";
@@ -9,11 +9,11 @@ import { executeTool, buildDefaultRegistry, listWorkspaceWebhookTools, workspace
 import { customerPhoneFromJid } from "./util";
 
 const registry = buildDefaultRegistry();
-const MAX_TURNS = 2; // generation loop depth, not conversation turns
-const MAX_REPLY_TOKENS = 400;
+const MAX_TURNS = 6; // multi-step shopping workflow depth (search -> stock -> profile -> cart -> calculate -> order/QR)
+const MAX_REPLY_TOKENS = 700;
 const MAX_INPUT_CHARS = 4000;
-const MAX_THREAD_CHARS = 1500;
-const THREAD_MESSAGE_LIMIT = 4;
+const MAX_THREAD_CHARS = 2400;
+const THREAD_MESSAGE_LIMIT = 8;
 
 const NO_INFO_REPLY =
   "I don't have that information on hand. I'll flag this for a team member to follow up with you.";
@@ -65,9 +65,13 @@ export async function handleAgentMessage(
     isGroup: input.isGroup ?? false,
   };
 
-  // ── 1) Cheap exact-match cache — zero model spend on repeat FAQs ──
+  // ── 1) Load commerce store & active shopping session state ──
+  const commerceState = await loadCommerceStateContext(env, config.workspaceId, input.conversationId);
+  const skipReplyCache = commerceState.hasCommerceSettings || commerceState.activeSession;
+
+  // ── 1a) Cheap exact-match cache — bypassed for commerce/shopping workflows ──
   const cacheKey = `${cachePrefixes.replies}${config.workspaceId}:${normalize(message)}`;
-  if (config.cacheTtlSeconds > 0) {
+  if (!skipReplyCache && config.cacheTtlSeconds > 0) {
     const cached = await env.REPLY_CACHE.get(cacheKey);
     if (cached) {
       return { text: cached, usedTools: [], usedContext: [], blocked: false, cached: true };
@@ -78,6 +82,7 @@ export async function handleAgentMessage(
   // like "and shipping?" without a full message-history tool call, and
   // grounds the RAG query in what the customer was actually asking about. ──
   const thread = input.conversationId ? await loadConversationThread(env, input, THREAD_MESSAGE_LIMIT) : "";
+  const fullThread = [commerceState.summaryText, thread].filter(Boolean).join("\n\n");
   const query = thread ? `${thread}\n\n${message}` : message;
 
   // ── 2) Parallel Guardrail Gate, Tool Lookup, and RAG Context Retrieval for minimum latency ──
@@ -89,7 +94,7 @@ export async function handleAgentMessage(
 
   if (!gate.allowed) {
     const text = gate.cannedReply!;
-    if (config.cacheTtlSeconds > 0) await cache(env, config, cacheKey, text);
+    if (!skipReplyCache && config.cacheTtlSeconds > 0) await cache(env, config, cacheKey, text);
     return { text, usedTools: [], usedContext: [], blocked: true, blockReason: gate.label, cached: false };
   }
 
@@ -103,28 +108,82 @@ export async function handleAgentMessage(
   //    model actually used a tool (order lookup, profile, ...) — otherwise
   //    the model's own knowledge is not allowed to answer, and we hand off.
   if (context.length === 0) {
-    const { text, usedTools } = await generateReply(ctx, message, [], toolSchemas, thread);
+    const { text, usedTools } = await generateReply(ctx, message, [], toolSchemas, fullThread);
+    const mediaAttachments = ctx.queuedMediaAttachments?.length ? ctx.queuedMediaAttachments : undefined;
     if (usedTools.length === 0 || !text) {
       if (shouldEscalateToHuman(message)) {
         await registry.run("escalate_to_human", { reason: `Customer requested help from a human or expressed frustration: ${message}` }, ctx);
-        return { text: NO_INFO_REPLY, usedTools: ["escalate_to_human"], usedContext: [], blocked: false, cached: false };
+        return { text: NO_INFO_REPLY, usedTools: ["escalate_to_human"], usedContext: [], blocked: false, cached: false, mediaAttachments };
       }
-      return { text: text || CLARIFY_REPLY, usedTools, usedContext: [], blocked: false, cached: false };
+      return { text: text || CLARIFY_REPLY, usedTools, usedContext: [], blocked: false, cached: false, mediaAttachments };
     }
-    return { text: redactSensitive(text), usedTools, usedContext: [], blocked: false, cached: false };
+    return { text: redactSensitive(text), usedTools, usedContext: [], blocked: false, cached: false, mediaAttachments };
   }
 
-  // ── 4+5) Grounded generation (context + tools, at most 2 tool turns) ──
-  const { text, usedTools } = await generateReply(ctx, message, context, toolSchemas, thread);
+  // ── 4+5) Grounded generation (context + tools, up to MAX_TURNS tool turns) ──
+  const { text, usedTools } = await generateReply(ctx, message, context, toolSchemas, fullThread);
   const safeText = redactSensitive(text || "Let me get a team member to help with that.");
+  const mediaAttachments = ctx.queuedMediaAttachments?.length ? ctx.queuedMediaAttachments : undefined;
 
-  // ── 6) Cache tool-free grounded answers only — per-customer tool results
-  //    (order status, balance, ...) are never cached. ──
-  if (usedTools.length === 0 && config.cacheTtlSeconds > 0) {
+  // ── 6) Cache tool-free grounded answers only when commerce state isn't active ──
+  if (!skipReplyCache && usedTools.length === 0 && config.cacheTtlSeconds > 0) {
     await cache(env, config, cacheKey, safeText);
   }
 
-  return { text: safeText, usedTools, usedContext: context, blocked: false, cached: false };
+  return { text: safeText, usedTools, usedContext: context, blocked: false, cached: false, mediaAttachments };
+}
+
+async function loadCommerceStateContext(
+  env: AgentEnv,
+  workspaceId: string,
+  conversationId?: string,
+): Promise<{ hasCommerceSettings: boolean; activeSession: boolean; summaryText: string }> {
+  try {
+    const db = createDb(env.DB);
+    const settings = await db
+      .select({
+        shoppingMode: commerceSettings.shoppingMode,
+        skuPrefix: commerceSettings.skuPrefix,
+        catalogueMediaKey: commerceSettings.catalogueMediaKey,
+        freeDeliveryThresholdCents: commerceSettings.freeDeliveryThresholdCents,
+      })
+      .from(commerceSettings)
+      .where(eq(commerceSettings.workspaceId, workspaceId))
+      .get();
+
+    const session = conversationId
+      ? await db
+          .select({
+            stage: shoppingSessions.stage,
+            cartJson: shoppingSessions.cartJson,
+            activeOrderId: shoppingSessions.activeOrderId,
+          })
+          .from(shoppingSessions)
+          .where(and(eq(shoppingSessions.workspaceId, workspaceId), eq(shoppingSessions.conversationId, conversationId)))
+          .get()
+      : undefined;
+
+    const lines: string[] = [];
+    if (settings) {
+      lines.push(
+        `[STORE SHOPPING CONFIG] mode=${settings.shoppingMode}, sku_prefix=${settings.skuPrefix}, catalogue_pdf=${settings.catalogueMediaKey ? "available" : "none"}, free_shipping_above=₹${Math.round(settings.freeDeliveryThresholdCents / 100)}`,
+      );
+    }
+    const cartItems = session?.cartJson ?? [];
+    if (session && (cartItems.length > 0 || session.activeOrderId || session.stage !== "browsing")) {
+      lines.push(
+        `[ACTIVE SHOPPING SESSION] stage=${session.stage}, active_order_id=${session.activeOrderId ?? "none"}, cart=${JSON.stringify(cartItems)}`,
+      );
+    }
+
+    return {
+      hasCommerceSettings: Boolean(settings),
+      activeSession: Boolean(session && (cartItems.length > 0 || session.activeOrderId || session.stage !== "browsing")),
+      summaryText: lines.join("\n"),
+    };
+  } catch {
+    return { hasCommerceSettings: false, activeSession: false, summaryText: "" };
+  }
 }
 
 async function generateReply(

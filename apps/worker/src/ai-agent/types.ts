@@ -17,6 +17,14 @@ export interface AgentEnv {
    * bodies and RAG context are not retained in gateway logs.
    */
   AIG_COLLECT_LOG?: string;
+  B2_ENDPOINT?: string;
+  B2_BUCKET?: string;
+  B2_KEY_ID?: string;
+  B2_APPLICATION_KEY?: string;
+  CASHFREE_CLIENT_ID?: string;
+  CASHFREE_CLIENT_SECRET?: string;
+  CASHFREE_WEBHOOK_SECRET?: string;
+  CASHFREE_ENV?: string;
 }
 
 export interface AgentModels {
@@ -81,6 +89,8 @@ export interface AgentContext {
   /** Bare digits of the customer's phone, used to scope personal data. */
   customerPhone?: string;
   isGroup: boolean;
+  /** Outbound WhatsApp media attachments queued by commerce tools (e.g., UPI QR PNG, catalogue PDF). */
+  queuedMediaAttachments?: Array<{ mediaKey: string; caption?: string }>;
 }
 
 export type IntentLabel = "SUPPORT" | "CODING" | "OFF_TOPIC" | "SENSITIVE";
@@ -98,6 +108,7 @@ export interface AgentReply {
   blocked: boolean;
   blockReason?: IntentLabel;
   cached: boolean;
+  mediaAttachments?: Array<{ mediaKey: string; caption?: string }>;
 }
 
 export interface AgentInput {

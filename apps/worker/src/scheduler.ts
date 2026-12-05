@@ -21,14 +21,18 @@ import {
   eq,
   and,
   lt,
+  asc,
+  sql,
   scheduledMessages,
   broadcastCampaigns,
-  webhookDeliveries
+  webhookDeliveries,
+  orders
 } from "@workspace/db";
 import type {Db} from "@workspace/db";
 import type { Env } from "./index";
 import { dispatchDueScheduledMessages, dispatchDueCampaigns } from "./broadcast";
 import { retryFailedWebhookDeliveries, MAX_WEBHOOK_ATTEMPTS } from "./automation";
+import { expireStaleReservations } from "./commerce/order-service";
 import { captureError } from "./error-tracking";
 
 // Never re-arm closer than this: it caps an unhealthy (permanently-failing)
@@ -65,6 +69,7 @@ export class Scheduler implements DurableObject {
         dispatchDueScheduledMessages(db, this.env),
         dispatchDueCampaigns(db, this.env),
         retryFailedWebhookDeliveries(db, this.env),
+        expireStaleReservations(db),
       ]);
     } finally {
       // Always re-arm, even (especially) when a dispatch threw, or a
@@ -87,7 +92,7 @@ export class Scheduler implements DurableObject {
 
   private async earliestDueMs(): Promise<number | null> {
     const db = createDb(this.env.DB);
-    const [nextMessage, nextCampaign, pendingRetry] = await Promise.all([
+    const [nextMessage, nextCampaign, pendingRetry, nextReservation] = await Promise.all([
       db
         .select({ dueAt: scheduledMessages.sendAt })
         .from(scheduledMessages)
@@ -111,12 +116,26 @@ export class Scheduler implements DurableObject {
         .where(and(eq(webhookDeliveries.status, "failed"), lt(webhookDeliveries.attempts, MAX_WEBHOOK_ATTEMPTS)))
         .limit(1)
         .get(),
+      db
+        .select({ dueAt: orders.reservationExpiresAt })
+        .from(orders)
+        .where(
+          and(
+            sql`${orders.reservationExpiresAt} IS NOT NULL`,
+            sql`${orders.stockReleasedAt} IS NULL`,
+            sql`${orders.paymentStatus} IN ('unpaid', 'pending', 'failed', 'expired')`,
+          ),
+        )
+        .orderBy(asc(orders.reservationExpiresAt))
+        .limit(1)
+        .get(),
     ]);
 
     const candidates: number[] = [];
     if (nextMessage?.dueAt) candidates.push(nextMessage.dueAt.getTime());
     if (nextCampaign?.dueAt) candidates.push(nextCampaign.dueAt.getTime());
     if (pendingRetry) candidates.push(Date.now() + RETRY_CADENCE_MS);
+    if (nextReservation?.dueAt) candidates.push(nextReservation.dueAt.getTime());
     return candidates.length ? Math.min(...candidates) : null;
   }
 }

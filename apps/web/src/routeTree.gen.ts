@@ -19,9 +19,14 @@ import { Route as AuthLoginRouteImport } from './routes/_auth/login'
 import { Route as AuthCreateWorkspaceRouteImport } from './routes/_auth/create-workspace'
 import { Route as AppSettingsRouteImport } from './routes/_app/settings'
 import { Route as AppSearchRouteImport } from './routes/_app/search'
+import { Route as AppProductsRouteImport } from './routes/_app/products'
 import { Route as AppPipelineRouteImport } from './routes/_app/pipeline'
+import { Route as AppOrdersRouteImport } from './routes/_app/orders'
+import { Route as AppKnowledgeRouteImport } from './routes/_app/knowledge'
+import { Route as AppInventoryRouteImport } from './routes/_app/inventory'
 import { Route as AppIntegrationsRouteImport } from './routes/_app/integrations'
 import { Route as AppInboxRouteImport } from './routes/_app/inbox'
+import { Route as AppDashboardRouteImport } from './routes/_app/dashboard'
 import { Route as AppContactsRouteImport } from './routes/_app/contacts'
 import { Route as AppContactListsRouteImport } from './routes/_app/contact-lists'
 import { Route as AppBroadcastsRouteImport } from './routes/_app/broadcasts'
@@ -77,9 +82,29 @@ const AppSearchRoute = AppSearchRouteImport.update({
   path: '/search',
   getParentRoute: () => AppRoute,
 } as any)
+const AppProductsRoute = AppProductsRouteImport.update({
+  id: '/products',
+  path: '/products',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppPipelineRoute = AppPipelineRouteImport.update({
   id: '/pipeline',
   path: '/pipeline',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppOrdersRoute = AppOrdersRouteImport.update({
+  id: '/orders',
+  path: '/orders',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppKnowledgeRoute = AppKnowledgeRouteImport.update({
+  id: '/knowledge',
+  path: '/knowledge',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppInventoryRoute = AppInventoryRouteImport.update({
+  id: '/inventory',
+  path: '/inventory',
   getParentRoute: () => AppRoute,
 } as any)
 const AppIntegrationsRoute = AppIntegrationsRouteImport.update({
@@ -90,6 +115,11 @@ const AppIntegrationsRoute = AppIntegrationsRouteImport.update({
 const AppInboxRoute = AppInboxRouteImport.update({
   id: '/inbox',
   path: '/inbox',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppDashboardRoute = AppDashboardRouteImport.update({
+  id: '/dashboard',
+  path: '/dashboard',
   getParentRoute: () => AppRoute,
 } as any)
 const AppContactsRoute = AppContactsRouteImport.update({
@@ -131,9 +161,14 @@ export interface FileRoutesByFullPath {
   '/broadcasts': typeof AppBroadcastsRoute
   '/contact-lists': typeof AppContactListsRoute
   '/contacts': typeof AppContactsRoute
+  '/dashboard': typeof AppDashboardRoute
   '/inbox': typeof AppInboxRoute
   '/integrations': typeof AppIntegrationsRoute
+  '/inventory': typeof AppInventoryRoute
+  '/knowledge': typeof AppKnowledgeRoute
+  '/orders': typeof AppOrdersRoute
   '/pipeline': typeof AppPipelineRoute
+  '/products': typeof AppProductsRoute
   '/search': typeof AppSearchRoute
   '/settings': typeof AppSettingsRoute
   '/create-workspace': typeof AuthCreateWorkspaceRoute
@@ -150,9 +185,14 @@ export interface FileRoutesByTo {
   '/broadcasts': typeof AppBroadcastsRoute
   '/contact-lists': typeof AppContactListsRoute
   '/contacts': typeof AppContactsRoute
+  '/dashboard': typeof AppDashboardRoute
   '/inbox': typeof AppInboxRoute
   '/integrations': typeof AppIntegrationsRoute
+  '/inventory': typeof AppInventoryRoute
+  '/knowledge': typeof AppKnowledgeRoute
+  '/orders': typeof AppOrdersRoute
   '/pipeline': typeof AppPipelineRoute
+  '/products': typeof AppProductsRoute
   '/search': typeof AppSearchRoute
   '/settings': typeof AppSettingsRoute
   '/create-workspace': typeof AuthCreateWorkspaceRoute
@@ -172,9 +212,14 @@ export interface FileRoutesById {
   '/_app/broadcasts': typeof AppBroadcastsRoute
   '/_app/contact-lists': typeof AppContactListsRoute
   '/_app/contacts': typeof AppContactsRoute
+  '/_app/dashboard': typeof AppDashboardRoute
   '/_app/inbox': typeof AppInboxRoute
   '/_app/integrations': typeof AppIntegrationsRoute
+  '/_app/inventory': typeof AppInventoryRoute
+  '/_app/knowledge': typeof AppKnowledgeRoute
+  '/_app/orders': typeof AppOrdersRoute
   '/_app/pipeline': typeof AppPipelineRoute
+  '/_app/products': typeof AppProductsRoute
   '/_app/search': typeof AppSearchRoute
   '/_app/settings': typeof AppSettingsRoute
   '/_auth/create-workspace': typeof AuthCreateWorkspaceRoute
@@ -193,9 +238,14 @@ export interface FileRouteTypes {
     | '/broadcasts'
     | '/contact-lists'
     | '/contacts'
+    | '/dashboard'
     | '/inbox'
     | '/integrations'
+    | '/inventory'
+    | '/knowledge'
+    | '/orders'
     | '/pipeline'
+    | '/products'
     | '/search'
     | '/settings'
     | '/create-workspace'
@@ -212,9 +262,14 @@ export interface FileRouteTypes {
     | '/broadcasts'
     | '/contact-lists'
     | '/contacts'
+    | '/dashboard'
     | '/inbox'
     | '/integrations'
+    | '/inventory'
+    | '/knowledge'
+    | '/orders'
     | '/pipeline'
+    | '/products'
     | '/search'
     | '/settings'
     | '/create-workspace'
@@ -233,9 +288,14 @@ export interface FileRouteTypes {
     | '/_app/broadcasts'
     | '/_app/contact-lists'
     | '/_app/contacts'
+    | '/_app/dashboard'
     | '/_app/inbox'
     | '/_app/integrations'
+    | '/_app/inventory'
+    | '/_app/knowledge'
+    | '/_app/orders'
     | '/_app/pipeline'
+    | '/_app/products'
     | '/_app/search'
     | '/_app/settings'
     | '/_auth/create-workspace'
@@ -326,11 +386,39 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppSearchRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/products': {
+      id: '/_app/products'
+      path: '/products'
+      fullPath: '/products'
+      preLoaderRoute: typeof AppProductsRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/pipeline': {
       id: '/_app/pipeline'
       path: '/pipeline'
       fullPath: '/pipeline'
       preLoaderRoute: typeof AppPipelineRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/orders': {
+      id: '/_app/orders'
+      path: '/orders'
+      fullPath: '/orders'
+      preLoaderRoute: typeof AppOrdersRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/knowledge': {
+      id: '/_app/knowledge'
+      path: '/knowledge'
+      fullPath: '/knowledge'
+      preLoaderRoute: typeof AppKnowledgeRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/inventory': {
+      id: '/_app/inventory'
+      path: '/inventory'
+      fullPath: '/inventory'
+      preLoaderRoute: typeof AppInventoryRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/integrations': {
@@ -345,6 +433,13 @@ declare module '@tanstack/react-router' {
       path: '/inbox'
       fullPath: '/inbox'
       preLoaderRoute: typeof AppInboxRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/dashboard': {
+      id: '/_app/dashboard'
+      path: '/dashboard'
+      fullPath: '/dashboard'
+      preLoaderRoute: typeof AppDashboardRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/contacts': {
@@ -398,9 +493,14 @@ interface AppRouteChildren {
   AppBroadcastsRoute: typeof AppBroadcastsRoute
   AppContactListsRoute: typeof AppContactListsRoute
   AppContactsRoute: typeof AppContactsRoute
+  AppDashboardRoute: typeof AppDashboardRoute
   AppInboxRoute: typeof AppInboxRoute
   AppIntegrationsRoute: typeof AppIntegrationsRoute
+  AppInventoryRoute: typeof AppInventoryRoute
+  AppKnowledgeRoute: typeof AppKnowledgeRoute
+  AppOrdersRoute: typeof AppOrdersRoute
   AppPipelineRoute: typeof AppPipelineRoute
+  AppProductsRoute: typeof AppProductsRoute
   AppSearchRoute: typeof AppSearchRoute
   AppSettingsRoute: typeof AppSettingsRoute
 }
@@ -411,9 +511,14 @@ const AppRouteChildren: AppRouteChildren = {
   AppBroadcastsRoute: AppBroadcastsRoute,
   AppContactListsRoute: AppContactListsRoute,
   AppContactsRoute: AppContactsRoute,
+  AppDashboardRoute: AppDashboardRoute,
   AppInboxRoute: AppInboxRoute,
   AppIntegrationsRoute: AppIntegrationsRoute,
+  AppInventoryRoute: AppInventoryRoute,
+  AppKnowledgeRoute: AppKnowledgeRoute,
+  AppOrdersRoute: AppOrdersRoute,
   AppPipelineRoute: AppPipelineRoute,
+  AppProductsRoute: AppProductsRoute,
   AppSearchRoute: AppSearchRoute,
   AppSettingsRoute: AppSettingsRoute,
 }

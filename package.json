@@ -13,7 +13,8 @@
     "config:restore": "node scripts/config.mjs --restore",
     "setup": "bash scripts/setup.sh",
     "deploy": "bash scripts/deploy.sh",
-    "seed:demo": "node scripts/seed-demo.mjs"
+    "seed:demo": "node scripts/seed-demo.mjs",
+    "import:pls": "node scripts/import-pls-catalog.mjs"
   },
   "devDependencies": {
     "prettier": "^3.8.3",

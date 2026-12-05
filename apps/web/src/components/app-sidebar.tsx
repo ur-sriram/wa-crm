@@ -20,13 +20,23 @@ import {
   SparklesIcon,
   Settings2Icon,
   CircleHelpIcon,
+  LayoutDashboardIcon,
+  ShoppingBagIcon,
+  PackageIcon,
+  WarehouseIcon,
+  BookOpenIcon,
 } from "lucide-react"
 import type { AuthUser } from "@/lib/auth"
 
 const data = {
   navMain: [
+    { title: "Overview", url: "/dashboard", icon: <LayoutDashboardIcon /> },
     { title: "Inbox", url: "/inbox", icon: <InboxIcon /> },
+    { title: "Orders", url: "/orders", icon: <ShoppingBagIcon /> },
+    { title: "Products", url: "/products", icon: <PackageIcon /> },
+    { title: "Inventory", url: "/inventory", icon: <WarehouseIcon /> },
     { title: "Contacts", url: "/contacts", icon: <UsersIcon /> },
+    { title: "Knowledge", url: "/knowledge", icon: <BookOpenIcon /> },
     { title: "Pipeline", url: "/pipeline", icon: <KanbanSquareIcon /> },
     { title: "Broadcasts", url: "/broadcasts", icon: <MegaphoneIcon /> },
     { title: "Automation", url: "/automation", icon: <SparklesIcon /> },

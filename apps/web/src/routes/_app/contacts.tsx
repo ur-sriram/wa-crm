@@ -7,11 +7,12 @@ import { getContactsPage } from "@/features/contacts/hooks/use-contacts"
 import { useDebouncedValue } from "@/hooks/use-debounced-value"
 import { totalOf } from "@/lib/format-count"
 import { ContactListsTab } from "@/features/contact-lists/components/contact-lists-tab"
+import { CustomersTab } from "@/features/contacts/components/customers-tab"
 import { SuppressionTab } from "@/features/contact-lists/components/suppression-tab"
 import { BroadcastSettingsPanel } from "@/features/contact-lists/components/broadcast-settings-panel"
 import { SendingLimitsPanel } from "@/features/contact-lists/components/sending-limits-panel"
 
-const TABS = ["contacts", "lists", "suppression", "settings"] as const
+const TABS = ["contacts", "customers", "lists", "suppression", "settings"] as const
 type ContactsTab = (typeof TABS)[number]
 
 export const Route = createFileRoute("/_app/contacts")({
@@ -62,6 +63,7 @@ function ContactsPage() {
     >
       <TabsList className="max-w-full shrink-0 overflow-x-auto">
         <TabsTrigger value="contacts">All contacts</TabsTrigger>
+        <TabsTrigger value="customers">CRM Customers</TabsTrigger>
         <TabsTrigger value="lists">Lists</TabsTrigger>
         <TabsTrigger value="suppression">Do not contact</TabsTrigger>
         <TabsTrigger value="settings">Anti-ban settings</TabsTrigger>
@@ -79,6 +81,9 @@ function ContactsPage() {
           onSearchQueryChange={setContactSearch}
           total={totalOf(contactsQuery.data)}
         />
+      </TabsContent>
+      <TabsContent value="customers" className="flex min-h-0 flex-1 flex-col">
+        <CustomersTab workspaceId={workspaceId} />
       </TabsContent>
       <TabsContent value="lists" className="flex min-h-0 flex-1 flex-col">
         <ContactListsTab workspaceId={workspaceId} />

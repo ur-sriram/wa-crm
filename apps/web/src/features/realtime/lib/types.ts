@@ -92,6 +92,14 @@ export interface MessageMutationEvent {
   newBody?: string
 }
 
+export interface CommerceUpdateEvent {
+  type: "commerce-update"
+  sessionId?: string
+  workspaceId?: string
+  entity?: "order" | "payment" | "product" | "customer" | "inventory"
+  entityId?: string
+}
+
 export interface OtherEvent {
   type: "presence.update" | "call"
   sessionId: string
@@ -107,6 +115,7 @@ export type RealtimeEvent =
   | ScheduledMessageEvent
   | SocketOpenEvent
   | MessageMutationEvent
+  | CommerceUpdateEvent
   | OtherEvent
 
 export type RealtimeListener = (event: RealtimeEvent) => void

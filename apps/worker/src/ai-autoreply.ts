@@ -29,10 +29,18 @@ export interface AiAutoReplyParams {
 // window is a rolling one — every handled message slides the expiry, so a
 // quiet gap resets it. 0 = fully off to be safe.
 const RATE_WINDOW_SECONDS = 300; // 5 minutes
-const MAX_AGENT_INVOCATIONS_PER_WINDOW = 5;
+const MAX_AGENT_INVOCATIONS_PER_WINDOW = 30;
 
-/** Returns the reply text to send, or null if the agent is off / should stay quiet. */
-export async function maybeAiAutoReply(env: Env, params: AiAutoReplyParams): Promise<string | null> {
+export interface AiAutoReplyResult {
+  text: string;
+  mediaAttachments?: Array<{ mediaKey: string; caption?: string }>;
+}
+
+/** Returns reply text + any outbound media attachments (UPI QR PNG, catalogue PDF), or null. */
+export async function maybeAiAutoReplyWithMedia(
+  env: Env,
+  params: AiAutoReplyParams,
+): Promise<AiAutoReplyResult | null> {
   const config = await loadAgentConfig(env, params.workspaceId);
   if (!config.enabled) return null;
   if (params.isGroup && !config.replyInGroups) return null;
@@ -74,5 +82,18 @@ export async function maybeAiAutoReply(env: Env, params: AiAutoReplyParams): Pro
     senderJid: params.senderJid,
     isGroup: params.isGroup,
   });
-  return reply.text || null;
+  if (reply.blocked && reply.blockReason === "OFF_TOPIC") return null;
+  if (!reply.text.trim() && (!reply.mediaAttachments || reply.mediaAttachments.length === 0)) {
+    return null;
+  }
+  return {
+    text: reply.text,
+    mediaAttachments: reply.mediaAttachments,
+  };
+}
+
+/** Returns the reply text to send, or null if the agent is off / should stay quiet. */
+export async function maybeAiAutoReply(env: Env, params: AiAutoReplyParams): Promise<string | null> {
+  const res = await maybeAiAutoReplyWithMedia(env, params);
+  return res?.text ?? null;
 }

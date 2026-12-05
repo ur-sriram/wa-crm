@@ -7,6 +7,7 @@ import {
 import type {BroadcastQueueMessage} from "./broadcast";
 import { storeLibraryMedia } from "./media";
 import { indexMessagesForSearch, semanticSearch } from "./search";
+import { handleCashfreeWebhookRequest, handleCommerceRoute } from "./commerce/router";
 import { pruneWebhookDeliveries } from "./automation";
 import { handleAgentMessage } from "./ai-agent/agent";
 import { loadAgentConfig, invalidateConfigCache } from "./ai-agent/config";
@@ -105,6 +106,11 @@ export interface Env {
    * or via `wrangler secret put CORS_ORIGIN` for tighter security.
    */
   CORS_ORIGIN?: string;
+  /** Optional Cashfree payment gateway secrets for UPI QR & webhook verification. */
+  CASHFREE_CLIENT_ID?: string;
+  CASHFREE_CLIENT_SECRET?: string;
+  CASHFREE_WEBHOOK_SECRET?: string;
+  CASHFREE_ENV?: string;
 }
 
 let warnedInsecureCors = false;
@@ -179,6 +185,11 @@ async function route(request: Request, env: Env): Promise<Response> {
   // ── Health check (only intentionally public endpoint) ──
   if (url.pathname === "/health") {
     return Response.json({ cloudflare: true, baileys: true });
+  }
+
+  // ── Cashfree signed webhook ingress (verified by HMAC-SHA256 signature) ──
+  if (request.method === "POST" && url.pathname === "/webhooks/cashfree") {
+    return handleCashfreeWebhookRequest(request, env);
   }
 
   // ── GET /session/:id/ws ── browser WebSocket upgrade ──
@@ -668,6 +679,11 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (request.method === "POST" && url.pathname === "/schedule/arm") {
     if (caller.kind !== "internal") return forbidden();
     return pokeScheduler(env);
+  }
+
+  if (url.pathname.startsWith("/commerce/")) {
+    const commerceResponse = await handleCommerceRoute(url, request, env, caller);
+    if (commerceResponse) return commerceResponse;
   }
 
   // ── Root usage guide ──

@@ -68,13 +68,15 @@ export class AutoReplyLimiter {
     private readonly sessionPerHour = 120
   ) {}
 
-  allow(jid: string, now = Date.now()): boolean {
+  allow(jid: string, now = Date.now(), interactive = false): boolean {
     const hourAgo = now - 60 * 60_000;
     const history = (this.perContact.get(jid) ?? []).filter((t) => t > hourAgo);
     this.session = this.session.filter((t) => t > hourAgo);
+    const minGapMs = interactive ? Math.min(this.perContactMinGapMs, 2_000) : this.perContactMinGapMs;
+    const maxPerHour = interactive ? Math.max(this.perContactPerHour, 40) : this.perContactPerHour;
     const last = history.at(-1);
-    if (last !== undefined && now - last < this.perContactMinGapMs) return false;
-    if (history.length >= this.perContactPerHour) return false;
+    if (last !== undefined && now - last < minGapMs) return false;
+    if (history.length >= maxPerHour) return false;
     if (this.session.length >= this.sessionPerHour) return false;
     history.push(now);
     this.perContact.set(jid, history);
@@ -137,6 +139,60 @@ export async function simulateTyping(
     }
   } catch {
     // Best-effort: presence errors must never block message sending
+  }
+}
+
+export const DEFAULT_READING_MAX_MS = 2_500;
+
+/**
+ * Length-scaled, ±15% jittered reading pause (capped at `maxMs`) after
+ * marking an incoming message as read and before starting to type a reply.
+ */
+export function computeReadingDelayMs(incomingLength: number, maxMs = DEFAULT_READING_MAX_MS): number {
+  const clampedMax = Math.max(0, maxMs);
+  if (clampedMax === 0) return 0;
+  const planned = Math.min(clampedMax, 400 + Math.max(0, incomingLength) * 15);
+  const jittered = Math.round(planned * (0.85 + Math.random() * 0.3));
+  return Math.min(clampedMax, jittered);
+}
+
+export interface ReadReceiptKey {
+  remoteJid?: string | null;
+  id?: string | null;
+  fromMe?: boolean | null;
+  participant?: string | null;
+}
+
+export interface ReadReceiptSocket {
+  readMessages?: (keys: Array<{ remoteJid: string; id: string; fromMe?: boolean; participant?: string }>) => Promise<void>;
+}
+
+/**
+ * Best-effort read receipt + brief human-like reading pause before typing an
+ * auto-reply. Never throws or blocks sending if readMessages fails.
+ */
+export async function simulateReadBeforeReply(
+  socket: ReadReceiptSocket | null | undefined,
+  key: ReadReceiptKey | null | undefined,
+  incomingLength: number,
+  options?: { maxMs?: number; enabled?: boolean },
+): Promise<void> {
+  if (options?.enabled === false || !socket?.readMessages || !key?.remoteJid || !key.id) return;
+  try {
+    await socket.readMessages([
+      {
+        remoteJid: key.remoteJid,
+        id: key.id,
+        ...(typeof key.fromMe === "boolean" ? { fromMe: key.fromMe } : {}),
+        ...(typeof key.participant === "string" ? { participant: key.participant } : {}),
+      },
+    ]);
+    const delayMs = computeReadingDelayMs(incomingLength, options?.maxMs);
+    if (delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  } catch {
+    // Best-effort: read-receipt errors must never block auto-reply delivery
   }
 }
 

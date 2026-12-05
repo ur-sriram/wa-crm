@@ -11,10 +11,11 @@ import { parseBaileysMessage, syncIncomingMessage, syncMessagesBatch, isContactB
 import type {ParsedMessage} from "../db/sync";
 import { downloadAndStoreMedia } from "../media";
 import { findAutoReply, dispatchWebhookEvent } from "../automation";
-import { maybeAiAutoReply } from "../ai-autoreply";
+import { maybeAiAutoReplyWithMedia } from "../ai-autoreply";
+import { createB2Storage } from "../lib/b2-storage";
 import { indexMessageForSearch } from "../search";
 import { TtlCache } from "../ttl-cache";
-import { simulateTyping } from "./outbound-guard";
+import { simulateReadBeforeReply, simulateTyping } from "./outbound-guard";
 
 // Group subject for the search index metadata -- was one D1 read per group message.
 const groupNameCache = new TtlCache<string | null>(5 * 60_000);
@@ -39,7 +40,7 @@ export interface MessageEventContext {
   log: LogFn;
   broadcast: (data: Record<string, unknown>) => void;
   /** Anti-ban: per-contact auto-reply loop breaker + session pace. */
-  allowAutoReply?: (jid: string) => boolean;
+  allowAutoReply?: (jid: string, interactive?: boolean) => boolean;
   /** Anti-ban: record auto-reply send outcome on the session failure breaker. */
   onOutboundSuccess?: () => void;
   onOutboundFailure?: (err: unknown) => void;
@@ -204,8 +205,9 @@ export async function processLiveMessage(
         senderJid,
       });
       let source = "Keyword auto-reply";
+      let aiMediaAttachments: Array<{ mediaKey: string; caption?: string }> | undefined;
       if (!replyText) {
-        replyText = await maybeAiAutoReply(ctx.env, {
+        const aiResult = await maybeAiAutoReplyWithMedia(ctx.env, {
           waSessionId: ctx.sessionIdName,
           workspaceId: ctx.workspaceId,
           conversationId,
@@ -214,34 +216,86 @@ export async function processLiveMessage(
           isGroup,
           body: parsed.body,
         });
+        if (aiResult) {
+          replyText = aiResult.text;
+          aiMediaAttachments = aiResult.mediaAttachments;
+        }
         source = "AI auto-reply";
       }
-      if (replyText && ctx.allowAutoReply && !ctx.allowAutoReply(parsed.remoteJid)) {
+      const isInteractiveAi = source === "AI auto-reply";
+      if (replyText && ctx.allowAutoReply && !ctx.allowAutoReply(parsed.remoteJid, isInteractiveAi)) {
         replyText = null; // loop breaker / pace: skip this auto-reply
+        aiMediaAttachments = undefined;
       }
-      if (replyText) {
+      if (replyText || (aiMediaAttachments && aiMediaAttachments.length > 0)) {
         ctx.log("info", `${source} firing for ${parsed.remoteJid}`);
-        await simulateTyping(ctx.socket, parsed.remoteJid, replyText.length);
-        let result: Awaited<ReturnType<WASocket["sendMessage"]>>;
-        try {
-          result = await ctx.socket.sendMessage(parsed.remoteJid, {
-            text: replyText,
-          });
-          ctx.onOutboundSuccess?.();
-        } catch (sendErr) {
-          ctx.onOutboundFailure?.(sendErr);
-          throw sendErr;
+        await simulateReadBeforeReply(ctx.socket, msg?.key, parsed.body.length);
+        await simulateTyping(ctx.socket, parsed.remoteJid, (replyText ?? "").length);
+        if (replyText) {
+          let result: Awaited<ReturnType<WASocket["sendMessage"]>>;
+          try {
+            result = await ctx.socket.sendMessage(parsed.remoteJid, {
+              text: replyText,
+            });
+            ctx.onOutboundSuccess?.();
+          } catch (sendErr) {
+            ctx.onOutboundFailure?.(sendErr);
+            throw sendErr;
+          }
+          if (result?.key) {
+            const autoReplyParsed: ParsedMessage = {
+              waMessageId: result.key.id ?? crypto.randomUUID(),
+              remoteJid: parsed.remoteJid,
+              fromMe: true,
+              type: "text",
+              body: replyText,
+              timestampMs: Date.now(),
+            };
+            await syncIncomingMessage(ctx.db, ctx.workspaceId, ctx.sessionIdName, autoReplyParsed);
+          }
         }
-        if (result?.key) {
-          const autoReplyParsed: ParsedMessage = {
-            waMessageId: result.key.id ?? crypto.randomUUID(),
-            remoteJid: parsed.remoteJid,
-            fromMe: true,
-            type: "text",
-            body: replyText,
-            timestampMs: Date.now(),
-          };
-          await syncIncomingMessage(ctx.db, ctx.workspaceId, ctx.sessionIdName, autoReplyParsed);
+        if (aiMediaAttachments && aiMediaAttachments.length > 0) {
+          const b2 = createB2Storage(ctx.env);
+          for (const att of aiMediaAttachments) {
+            const obj = await b2.get(att.mediaKey).catch(() => null);
+            if (!obj) continue;
+            const bytes = new Uint8Array(await obj.arrayBuffer());
+            const ct = obj.httpMetadata.contentType ?? "";
+            const isImage = ct.startsWith("image/") || /\.(png|jpe?g|webp)$/i.test(att.mediaKey);
+            const fileName = att.mediaKey.split("/").pop() || (isImage ? "qr.png" : "catalogue.pdf");
+            const buf = Buffer.from(bytes);
+            try {
+              const mediaRes = isImage
+                ? await ctx.socket.sendMessage(parsed.remoteJid, {
+                    image: buf,
+                    mimetype: ct || "image/png",
+                    caption: att.caption,
+                  })
+                : await ctx.socket.sendMessage(parsed.remoteJid, {
+                    document: buf,
+                    mimetype: ct || "application/pdf",
+                    fileName,
+                    caption: att.caption,
+                  });
+              ctx.onOutboundSuccess?.();
+              if (mediaRes?.key) {
+                const mediaParsed: ParsedMessage = {
+                  waMessageId: mediaRes.key.id ?? crypto.randomUUID(),
+                  remoteJid: parsed.remoteJid,
+                  fromMe: true,
+                  type: isImage ? "image" : "document",
+                  body: att.caption,
+                  mediaKey: att.mediaKey,
+                  mediaMime: ct || (isImage ? "image/png" : "application/pdf"),
+                  timestampMs: Date.now(),
+                };
+                await syncIncomingMessage(ctx.db, ctx.workspaceId, ctx.sessionIdName, mediaParsed);
+              }
+            } catch (mediaErr) {
+              ctx.onOutboundFailure?.(mediaErr);
+              ctx.log("error", `AI media send failed: ${mediaErr instanceof Error ? mediaErr.message : String(mediaErr)}`);
+            }
+          }
         }
       }
     } catch (err: any) {

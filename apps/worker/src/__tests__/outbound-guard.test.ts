@@ -3,10 +3,12 @@ import {
   AutoReplyLimiter,
   OutboundFailureBreaker,
   TokenBucket,
+  computeReadingDelayMs,
   computeTypingDelayMs,
   countsTowardSendBreaker,
   newChatDailyCap,
   parseSendKind,
+  simulateReadBeforeReply,
   simulateTyping,
 } from "../session/outbound-guard";
 
@@ -65,6 +67,41 @@ describe("outbound guard", () => {
 
     const failing = vi.fn().mockRejectedValue(new Error("presence unavailable"));
     await expect(simulateTyping({ sendPresenceUpdate: failing }, "123@s.whatsapp.net", 10, { maxMs: 0 })).resolves.toBeUndefined();
+  });
+
+  it("computes length-scaled jittered reading delay within bounds", () => {
+    for (let i = 0; i < 20; i++) {
+      const short = computeReadingDelayMs(0, 2_500);
+      expect(short).toBeGreaterThanOrEqual(340);
+      expect(short).toBeLessThanOrEqual(460);
+
+      const long = computeReadingDelayMs(1000, 2_500);
+      expect(long).toBeGreaterThanOrEqual(2_125);
+      expect(long).toBeLessThanOrEqual(2_500);
+    }
+    expect(computeReadingDelayMs(100, 0)).toBe(0);
+  });
+
+  it("simulateReadBeforeReply marks message read and swallows errors", async () => {
+    const readMessages = vi.fn().mockResolvedValue(undefined);
+    await simulateReadBeforeReply(
+      { readMessages },
+      { remoteJid: "123@s.whatsapp.net", id: "msg-1", fromMe: false, participant: null },
+      10,
+      { maxMs: 0 },
+    );
+    expect(readMessages).toHaveBeenCalledWith([{ remoteJid: "123@s.whatsapp.net", id: "msg-1", fromMe: false }]);
+
+    // Skips when key is incomplete
+    readMessages.mockClear();
+    await simulateReadBeforeReply({ readMessages }, { remoteJid: "123@s.whatsapp.net" }, 10, { maxMs: 0 });
+    expect(readMessages).not.toHaveBeenCalled();
+
+    // Swallows readMessages failure
+    const failing = vi.fn().mockRejectedValue(new Error("read failed"));
+    await expect(
+      simulateReadBeforeReply({ readMessages: failing }, { remoteJid: "123@s.whatsapp.net", id: "msg-1" }, 10, { maxMs: 0 }),
+    ).resolves.toBeUndefined();
   });
 
   it("countsTowardSendBreaker ignores client 4xx except 403/429", () => {

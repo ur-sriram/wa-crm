@@ -6,7 +6,7 @@
 
 **Open-source, self-hosted WhatsApp CRM that runs entirely on Cloudflare.**
 
-Shared team inbox · multiple numbers · contacts & deal pipeline · safe broadcasts · auto-replies · AI support agent
+Shared team inbox · multiple numbers · AI sales agent & order management · Cashfree UPI payments · products & inventory · contacts & deal pipeline · safe broadcasts
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
 [![Runs on Cloudflare Workers](https://img.shields.io/badge/runs%20on-Cloudflare%20Workers-f38020.svg)](https://workers.cloudflare.com)
@@ -66,7 +66,11 @@ Shared team inbox · multiple numbers · contacts & deal pipeline · safe broadc
 - **Safe broadcasts to opted-in lists**: per-campaign ceilings, warm-up caps, random send gaps, circuit breakers and automatic STOP/opt-out handling (see [Responsible use](#responsible-use)).
 - **Scheduled messages**: send at an exact time, driven by a Durable Object alarm instead of polling.
 - **Keyword auto-replies**: exact, contains or regex rules (ReDoS-safe), per number or workspace-wide.
-- **AI support agent (optional)**: answers from your own docs (RAG over Vectorize), calls tools and webhooks, refuses what it can't ground in your docs, and hands off to a human when unsure.
+- **AI support & sales agent**: answers from your docs (RAG over Vectorize) and retail Knowledge Base, searches real product & stock data, compares options, validates `PLS-XXXX` SKUs, builds backend-calculated order summaries, generates invoices, and hands off to a human when unsure. Supports `conversational`, `catalogue`, and `hybrid` shopping modes.
+- **Products, variants & inventory (`/products`, `/inventory`)**: manage SKUs, variants/sizes, pricing/MRP, R2/CDN images, low-stock alerts, and an auditable stock movement ledger with atomic reservation on order confirmation.
+- **Orders, billing & delivery tracking (`/orders`)**: idempotent order creation with permanent item snapshots, backend tax/discount/shipping calculations, invoice generation, full fulfillment lifecycle, and verified tracking link notifications.
+- **Cashfree UPI QR payments**: generates dynamic Cashfree UPI QR codes and payment links, verifies payments via server-side APIs and HMAC-SHA256 webhook signatures, expires unpaid orders via Durable Object alarms, and supports cancellation/refund workflows.
+- **Customer CRM & Retail Knowledge Base (`/contacts`, `/knowledge`, `/dashboard`, `/settings`)**: phone-matched customer delivery profiles, 14-day paid revenue & low-stock dashboard, store policies/FAQs, and workspace commerce settings.
 - **Message templates**: reusable text with `{{name}}` variables and an optional attachment.
 - **Webhooks & REST API**: signed outbound webhooks for message events, plus workspace-scoped API keys.
 - **Semantic search**: search message history by meaning, using Workers AI embeddings.
@@ -144,6 +148,7 @@ pnpm dev       # web on :3000, engine on :8787
 | `pnpm typecheck` / `pnpm lint` | Typecheck / lint every package |
 | `pnpm --filter worker test` / `pnpm --filter web test` | Vitest suites |
 | `pnpm --filter @workspace/db generate` | Generate a Drizzle migration after a schema change |
+| `node scripts/import-pls-catalog.mjs --local --workspace <id>` | Import product catalogue, variants, and KB entries into D1 (`--remote` for production D1) |
 | `bash scripts/check-patches.sh` | Verify the Baileys patch still applies |
 
 Add UI components with `pnpm dlx shadcn@latest add <component> -c apps/web`. They land in `packages/ui` and are imported as `@workspace/ui/components/<component>`.

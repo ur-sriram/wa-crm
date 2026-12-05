@@ -215,7 +215,7 @@ describe.skipIf(!sqlite)("message ingest against real SQLite", () => {
     const raw = ctx.raw;
     const triggers = (raw.prepare(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'trg_counts_%'`).all() as any[]).map((r) => r.name);
     // A drizzle table rebuild drops a table's triggers silently -- fail loudly instead.
-    expect(triggers.length).toBe(27);
+    expect(triggers.length).toBe(35);
 
     raw.exec(`INSERT INTO pipeline_stages (id, workspace_id, name, color, position) VALUES ('st1', 'ws1', 'A', '#000', 0), ('st2', 'ws1', 'B', '#000', 1)`);
     raw.exec(`INSERT INTO contact_lists (id, workspace_id, name) VALUES ('LX', 'ws1', 'x')`);
@@ -256,6 +256,29 @@ describe.skipIf(!sqlite)("message ingest against real SQLite", () => {
     // Deleting a scope owner removes its counters (no orphans / negatives).
     raw.exec(`DELETE FROM contact_lists WHERE id = 'LX'`);
     expect(count(`SELECT count(*) n FROM entity_counts WHERE scope_id = 'LX'`)).toBe(0);
+    expect(count(`SELECT count(*) n FROM entity_counts WHERE n < 0`)).toBe(0);
+
+    // Commerce triggers stay exact on inserts, updates, and deletes.
+    raw.exec(`INSERT INTO customers (id, workspace_id, phone_number, name) VALUES ('cu1', 'ws1', '919876543210', 'Ravi')`);
+    raw.exec(`INSERT INTO products (id, workspace_id, sku, name, price_cents, stock_quantity, low_stock_threshold, status)
+              VALUES ('p1', 'ws1', 'PLS-0001', 'Hot Box', 50000, 3, 5, 'active'),
+                     ('p2', 'ws1', 'PLS-0002', 'Bottle', 25000, 20, 5, 'active'),
+                     ('p3', 'ws1', 'PLS-0003', 'Archived', 10000, 0, 5, 'archived')`);
+    raw.exec(`UPDATE products SET stock_quantity = 10 WHERE id = 'p1'`);
+    raw.exec(`UPDATE products SET stock_quantity = 2 WHERE id = 'p2'`);
+    raw.exec(`INSERT INTO orders (id, workspace_id, order_number, customer_id, status, payment_status, subtotal_cents, total_cents, customer_name_snapshot, customer_phone_snapshot, delivery_address_snapshot)
+              VALUES ('o1', 'ws1', 'PLS-ORD-1', 'cu1', 'awaiting_payment', 'unpaid', 50000, 50000, 'Ravi', '919876543210', 'Coimbatore'),
+                     ('o2', 'ws1', 'PLS-ORD-2', 'cu1', 'paid', 'paid', 25000, 25000, 'Ravi', '919876543210', 'Coimbatore'),
+                     ('o3', 'ws1', 'PLS-ORD-3', 'cu1', 'delivered', 'paid', 25000, 25000, 'Ravi', '919876543210', 'Coimbatore')`);
+    raw.exec(`UPDATE orders SET status = 'cancelled', payment_status = 'unpaid' WHERE id = 'o1'`);
+    expect(counter("ws1", "customers")).toBe(1);
+    expect(counter("ws1", "products")).toBe(2);
+    expect(counter("ws1", "products_low_stock")).toBe(1);
+    expect(counter("ws1", "orders")).toBe(3);
+    expect(counter("ws1", "orders_pending_payment")).toBe(0);
+    expect(counter("ws1", "orders_processing")).toBe(1);
+    expect(counter("ws1", "orders_delivered")).toBe(1);
+    expect(counter("ws1", "orders_cancelled")).toBe(1);
     expect(count(`SELECT count(*) n FROM entity_counts WHERE n < 0`)).toBe(0);
   });
 

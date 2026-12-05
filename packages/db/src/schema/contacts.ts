@@ -35,6 +35,7 @@ export const contacts = sqliteTable(
     // When true, incoming messages from this contact are silently dropped —
     // no conversation is created, no auto-reply fires, nothing is synced.
     blocked: integer("blocked", { mode: "boolean" }).notNull().default(false),
+    customerId: text("customer_id"),
 
     // --- Broadcast anti-spam (see schema/contact-lists.ts) ---
     // Which contact list currently "owns" this contact for broadcast
@@ -81,6 +82,7 @@ export const contacts = sqliteTable(
     index("contacts_suppressed_idx")
       .on(t.workspaceId, sql`(CASE WHEN do_not_broadcast_at IS NULL THEN 0 ELSE do_not_broadcast_at END) DESC`, sql`id DESC`)
       .where(sql`do_not_broadcast = 1`),
+    index("contacts_workspace_customer_idx").on(t.workspaceId, t.customerId),
   ],
 );
 

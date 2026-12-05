@@ -3,3 +3,8 @@
 
 ENGINE_INTERNAL_SECRET=
 WS_TOKEN_SECRET=
+# Optional Cashfree Payment Gateway credentials for UPI QR & webhook verification
+CASHFREE_CLIENT_ID=
+CASHFREE_CLIENT_SECRET=
+CASHFREE_WEBHOOK_SECRET=
+CASHFREE_ENV=sandbox

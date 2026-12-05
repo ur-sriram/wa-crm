@@ -334,3 +334,34 @@ Before going live:
 - [ ] Configure D1 backup strategy (see D1 database backups section)
 - [ ] Run the test suite: `pnpm --filter worker test`
 - [ ] Verify CI pipeline passes before merging to main
+
+## Retail Commerce, Cashfree UPI & PLS Super Bazar Catalog Setup
+
+### Cashfree Payment Gateway Secrets (Worker Only)
+
+Cashfree API credentials must only be placed in Worker secrets (never in `apps/web` or tracked files):
+
+```bash
+cd apps/worker
+wrangler secret put CASHFREE_CLIENT_ID
+wrangler secret put CASHFREE_CLIENT_SECRET
+wrangler secret put CASHFREE_WEBHOOK_SECRET
+```
+
+- Configure your Cashfree PG webhook endpoint in the Cashfree dashboard to point to `<worker-url>/webhooks/cashfree`.
+- Webhook requests are verified via HMAC-SHA256 over `${x-webhook-timestamp}${rawBody}` before updating order/payment records.
+- Switch between `sandbox` and `production` in Dashboard → **Settings → Commerce & UPI** (or override via `CASHFREE_ENV` in Worker vars).
+
+### Importing Real Store Data (`PLS Super Bazar`)
+
+Once D1 migrations are applied, seed the real 612-product catalogue, variant SKUs, shipping rules, and structured Knowledge Base policies from `docs/files/`:
+
+```bash
+# Local D1
+node scripts/import-pls-catalog.mjs --local
+
+# Remote production D1
+node scripts/import-pls-catalog.mjs --remote --workspace <workspace-id>
+```
+
+After importing, open `/knowledge` in the Admin Dashboard and click **Sync All to AI** to index policy entries into Vectorize (`wa-docs`).

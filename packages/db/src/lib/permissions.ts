@@ -20,6 +20,10 @@ export const PERMISSIONS: PermissionDef[] = [
   { key: "manage_settings", label: "Manage workspace settings", description: "Auto-reply rules, webhooks and workspace configuration." },
   { key: "view_inbox", label: "View inbox", description: "Read conversations and contact history." },
   { key: "assign_conversations", label: "Assign conversations", description: "Assign conversations and leads to workspace members." },
+  { key: "view_commerce", label: "View commerce & orders", description: "View dashboard analytics, products, inventory, and customer orders." },
+  { key: "manage_products", label: "Manage products & inventory", description: "Create, edit, archive products and adjust stock levels." },
+  { key: "manage_orders", label: "Manage orders & refunds", description: "Update order status, add tracking details, approve cancellations and refunds." },
+  { key: "manage_commerce_settings", label: "Manage payment & store settings", description: "Configure store details, shipping, taxes, and payment rules." },
 ]
 
 export const DEFAULT_ROLE_PRESETS: { name: string; description: string; permissions: string[] }[] = [
@@ -35,13 +39,21 @@ export const DEFAULT_ROLE_PRESETS: { name: string; description: string; permissi
   },
   {
     name: "Agent",
-    description: "Handles conversations, contacts and broadcasts day to day.",
-    permissions: ["view_inbox", "send_messages", "assign_conversations", "manage_contacts", "manage_broadcasts"],
+    description: "Handles conversations, contacts, orders and broadcasts day to day.",
+    permissions: [
+      "view_inbox",
+      "send_messages",
+      "assign_conversations",
+      "manage_contacts",
+      "manage_broadcasts",
+      "view_commerce",
+      "manage_orders",
+    ],
   },
   {
     name: "Viewer",
-    description: "Read-only access to the inbox and contacts.",
-    permissions: ["view_inbox"],
+    description: "Read-only access to the inbox, contacts, and commerce overview.",
+    permissions: ["view_inbox", "view_commerce"],
   },
 ]
 
