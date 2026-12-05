@@ -14,6 +14,7 @@ import { findAutoReply, dispatchWebhookEvent } from "../automation";
 import { maybeAiAutoReply } from "../ai-autoreply";
 import { indexMessageForSearch } from "../search";
 import { TtlCache } from "../ttl-cache";
+import { simulateTyping } from "./outbound-guard";
 
 // Group subject for the search index metadata -- was one D1 read per group message.
 const groupNameCache = new TtlCache<string | null>(5 * 60_000);
@@ -39,6 +40,9 @@ export interface MessageEventContext {
   broadcast: (data: Record<string, unknown>) => void;
   /** Anti-ban: per-contact auto-reply loop breaker + session pace. */
   allowAutoReply?: (jid: string) => boolean;
+  /** Anti-ban: record auto-reply send outcome on the session failure breaker. */
+  onOutboundSuccess?: () => void;
+  onOutboundFailure?: (err: unknown) => void;
   /**
    * Hands a fire-and-forget promise (webhook delivery, search indexing) to
    * the runtime so it keeps the isolate alive after this handler returns.
@@ -217,9 +221,17 @@ export async function processLiveMessage(
       }
       if (replyText) {
         ctx.log("info", `${source} firing for ${parsed.remoteJid}`);
-        const result = await ctx.socket.sendMessage(parsed.remoteJid, {
-          text: replyText,
-        });
+        await simulateTyping(ctx.socket, parsed.remoteJid, replyText.length);
+        let result: Awaited<ReturnType<WASocket["sendMessage"]>>;
+        try {
+          result = await ctx.socket.sendMessage(parsed.remoteJid, {
+            text: replyText,
+          });
+          ctx.onOutboundSuccess?.();
+        } catch (sendErr) {
+          ctx.onOutboundFailure?.(sendErr);
+          throw sendErr;
+        }
         if (result?.key) {
           const autoReplyParsed: ParsedMessage = {
             waMessageId: result.key.id ?? crypto.randomUUID(),

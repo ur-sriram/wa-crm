@@ -97,3 +97,123 @@ export function newChatDailyCap(sessionCreatedAt: Date | null | undefined, now =
 export function dayKey(now = new Date()) {
   return now.toISOString().slice(0, 10);
 }
+
+// ── Typing simulation (ported from OpenWA message-send.service.ts) ──
+
+export const DEFAULT_TYPING_MAX_MS = 5_000;
+
+/**
+ * Length-scaled, ±15% jittered typing duration (capped at `maxMs`), so
+ * automated replies and agent sends don't appear instantaneous.
+ */
+export function computeTypingDelayMs(textLength: number, maxMs = DEFAULT_TYPING_MAX_MS): number {
+  const clampedMax = Math.max(0, maxMs);
+  if (clampedMax === 0) return 0;
+  const planned = Math.min(clampedMax, 500 + Math.max(0, textLength) * 45);
+  const jittered = Math.round(planned * (0.85 + Math.random() * 0.3));
+  return Math.min(clampedMax, jittered);
+}
+
+export interface TypingPresenceSocket {
+  sendPresenceUpdate?: (type: "composing" | "recording" | "paused", jid?: string) => Promise<void>;
+}
+
+/**
+ * Best-effort typing/recording indicator before sending. Never throws or blocks
+ * delivery if WhatsApp presence updates fail.
+ */
+export async function simulateTyping(
+  socket: TypingPresenceSocket | null | undefined,
+  jid: string,
+  textLength: number,
+  options?: { presence?: "composing" | "recording"; maxMs?: number; enabled?: boolean },
+): Promise<void> {
+  if (options?.enabled === false || !socket?.sendPresenceUpdate) return;
+  try {
+    await socket.sendPresenceUpdate(options?.presence ?? "composing", jid);
+    const delayMs = computeTypingDelayMs(textLength, options?.maxMs);
+    if (delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  } catch {
+    // Best-effort: presence errors must never block message sending
+  }
+}
+
+// ── Outbound consecutive-failure breaker (ported from OpenWA send-pacing.service.ts) ──
+
+export const DEFAULT_BREAKER_THRESHOLD = 5;
+export const DEFAULT_BREAKER_COOLDOWN_MS = 15 * 60_000;
+
+export interface BreakerSnapshot {
+  consecutiveFailures: number;
+  openedAt: number | null;
+}
+
+/**
+ * Whether a send error reflects the account's standing with WhatsApp rather than
+ * a caller/validation mistake (4xx except 403/429, or 501).
+ */
+export function countsTowardSendBreaker(err: unknown): boolean {
+  if (err && typeof err === "object") {
+    const anyErr = err as { status?: unknown; statusCode?: unknown; output?: { statusCode?: unknown } };
+    const rawStatus = anyErr.status ?? anyErr.statusCode ?? anyErr.output?.statusCode;
+    if (typeof rawStatus === "number") {
+      if (rawStatus === 403 || rawStatus === 429) return true;
+      if ((rawStatus >= 400 && rawStatus < 500) || rawStatus === 501) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Trips after `threshold` consecutive WhatsApp send failures and pauses
+ * outbound sends for `cooldownMs` to avoid hammering a flagged session.
+ */
+export class OutboundFailureBreaker {
+  private consecutiveFailures: number;
+  private openedAt: number | null;
+
+  constructor(
+    private readonly threshold = DEFAULT_BREAKER_THRESHOLD,
+    private readonly cooldownMs = DEFAULT_BREAKER_COOLDOWN_MS,
+    initial?: Partial<BreakerSnapshot>,
+  ) {
+    this.consecutiveFailures = Math.max(0, initial?.consecutiveFailures ?? 0);
+    this.openedAt = typeof initial?.openedAt === "number" ? initial.openedAt : null;
+  }
+
+  /** Returns seconds remaining in cooldown, or 0 if closed. */
+  check(now = Date.now()): number {
+    if (this.openedAt === null) return 0;
+    const elapsed = now - this.openedAt;
+    if (elapsed < this.cooldownMs) {
+      return Math.max(1, Math.ceil((this.cooldownMs - elapsed) / 1000));
+    }
+    this.openedAt = null;
+    this.consecutiveFailures = 0;
+    return 0;
+  }
+
+  /** Resets failure streak on success. Returns true if persisted state changed. */
+  recordSuccess(): boolean {
+    if (this.consecutiveFailures === 0 && this.openedAt === null) return false;
+    this.consecutiveFailures = 0;
+    this.openedAt = null;
+    return true;
+  }
+
+  /** Records a send error if it counts toward the breaker. Returns true if state changed. */
+  recordFailure(err: unknown, now = Date.now()): boolean {
+    if (!countsTowardSendBreaker(err)) return false;
+    this.consecutiveFailures += 1;
+    if (this.consecutiveFailures >= this.threshold && this.openedAt === null) {
+      this.openedAt = now;
+    }
+    return true;
+  }
+
+  toJSON(): BreakerSnapshot {
+    return { consecutiveFailures: this.consecutiveFailures, openedAt: this.openedAt };
+  }
+}

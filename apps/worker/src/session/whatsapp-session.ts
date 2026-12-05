@@ -37,13 +37,15 @@ import {
   MAX_QUEUE_WAIT_MS,
   OUTBOUND_BURST,
   OUTBOUND_PER_SEC,
+  OutboundFailureBreaker,
   TokenBucket,
   dayKey,
   newChatDailyCap,
-  parseSendKind
+  parseSendKind,
+  simulateTyping
   
 } from "./outbound-guard";
-import type {SendKind} from "./outbound-guard";
+import type {BreakerSnapshot, SendKind} from "./outbound-guard";
 
 // Pretty-prints a Baileys pino-logger argument for our own log stream.
 // Was `String(x)` for every arg, which turns any object Baileys logs
@@ -282,6 +284,8 @@ export class WhatsAppSession implements DurableObject {
     if (savedQr) this.qr = savedQr;
     this.skipHistorySync = (await this.state.storage.get<boolean>("skipHistorySync")) ?? false;
     this.skipGroupMemberSync = (await this.state.storage.get<boolean>("skipGroupMemberSync")) ?? false;
+    const savedBreaker = await this.state.storage.get<BreakerSnapshot>("failureBreaker");
+    if (savedBreaker) this.failureBreaker = new OutboundFailureBreaker(undefined, undefined, savedBreaker);
 
     // A Durable Object can be evicted from memory (and its in-process
     // `this.socket` destroyed) whenever it goes quiet, even though the
@@ -408,7 +412,45 @@ export class WhatsAppSession implements DurableObject {
   // ── Anti-ban outbound guard (see session/outbound-guard.ts) ──
   private outboundBucket = new TokenBucket(OUTBOUND_BURST, OUTBOUND_PER_SEC);
   private autoReplyLimiter = new AutoReplyLimiter();
+  private failureBreaker = new OutboundFailureBreaker();
   private sessionCreatedAt: Date | null | undefined = undefined;
+
+  private checkBreakerResponse(): Response | null {
+    const retryAfterSeconds = this.failureBreaker.check();
+    if (retryAfterSeconds <= 0) return null;
+    this.log("warn", `outbound guard: failure breaker open (${retryAfterSeconds}s remaining)`);
+    return Response.json(
+      {
+        ok: false,
+        error: `Outbound messaging temporarily paused after repeated send failures. Try again in ${retryAfterSeconds}s.`,
+        retryAfterSeconds,
+      },
+      { status: 429, headers: { "Retry-After": String(retryAfterSeconds) } }
+    );
+  }
+
+  private recordOutboundSuccess() {
+    if (this.failureBreaker.recordSuccess()) {
+      this.state.waitUntil(this.state.storage.put("failureBreaker", this.failureBreaker.toJSON()));
+    }
+  }
+
+  private recordOutboundFailure(err: unknown) {
+    if (this.failureBreaker.recordFailure(err)) {
+      this.state.waitUntil(this.state.storage.put("failureBreaker", this.failureBreaker.toJSON()));
+    }
+  }
+
+  private async sendWithBreaker<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+      const res = await fn();
+      this.recordOutboundSuccess();
+      return res;
+    } catch (err) {
+      this.recordOutboundFailure(err);
+      throw err;
+    }
+  }
 
   /**
    * Called before every new outbound message. Returns a 429 Response to send
@@ -417,6 +459,8 @@ export class WhatsAppSession implements DurableObject {
    * daily cap + list rules; auto-replies only ever answer inbound).
    */
   private async guardOutbound(jid: string, request: Request | null, kindOverride?: SendKind): Promise<Response | null> {
+    const breakerBlocked = this.checkBreakerResponse();
+    if (breakerBlocked) return breakerBlocked;
     const kind = kindOverride ?? parseSendKind(request?.headers.get("X-Send-Kind"));
     let wait = this.outboundBucket.take();
     if (wait > 0 && wait <= MAX_QUEUE_WAIT_MS) {
@@ -443,6 +487,10 @@ export class WhatsAppSession implements DurableObject {
 
   /** Auto-reply loop breaker + pace (used by processLiveMessage). */
   private allowAutoReply(jid: string): boolean {
+    if (this.failureBreaker.check() > 0) {
+      this.log("warn", "outbound guard: auto-reply suppressed (failure breaker open)");
+      return false;
+    }
     if (!this.autoReplyLimiter.allow(jid)) {
       this.log("warn", "outbound guard: auto-reply suppressed (per-contact / hourly limit)");
       return false;
@@ -952,7 +1000,8 @@ export class WhatsAppSession implements DurableObject {
         }
         const outboundBlocked = await this.guardOutbound(jid, request);
         if (outboundBlocked) return outboundBlocked;
-        const result = await this.socket.sendMessage(jid, { text: body.text });
+        await simulateTyping(this.socket, jid, body.text.length);
+        const result = await this.sendWithBreaker(() => this.socket!.sendMessage(jid, { text: body.text! }));
 
         // Write the outbound message to D1 immediately — the CRM inbox
         // shouldn't wait on messages.upsert to echo our own send back.
@@ -1108,7 +1157,10 @@ export class WhatsAppSession implements DurableObject {
 
         const outboundBlocked = await this.guardOutbound(jid, request);
         if (outboundBlocked) return outboundBlocked;
-        const result = await this.socket.sendMessage(jid, content);
+        await simulateTyping(this.socket, jid, captionText?.length ?? 0, {
+          presence: mediaType === "audio" ? "recording" : "composing",
+        });
+        const result = await this.sendWithBreaker(() => this.socket!.sendMessage(jid, content));
 
         const workspaceId = await this.resolveWorkspaceId();
         if (workspaceId && result?.key) {
@@ -1226,7 +1278,10 @@ export class WhatsAppSession implements DurableObject {
 
         const outboundBlocked = await this.guardOutbound(jid, request);
         if (outboundBlocked) return outboundBlocked;
-        const result = await this.socket.sendMessage(jid, content);
+        await simulateTyping(this.socket, jid, body.text?.length ?? 0, {
+          presence: mediaType === "audio" ? "recording" : "composing",
+        });
+        const result = await this.sendWithBreaker(() => this.socket!.sendMessage(jid, content));
 
         const workspaceId = await this.resolveWorkspaceId();
         if (workspaceId && result?.key) {
@@ -1623,13 +1678,19 @@ export class WhatsAppSession implements DurableObject {
         return Response.json({ ok: false, error: "Missing 'subject' or 'participants'" }, { status: 400 });
       }
       try {
+        const breakerBlocked = this.checkBreakerResponse();
+        if (breakerBlocked) return breakerBlocked;
         const resolvedParticipants = await Promise.all(
           body.participants.map(async (p) => {
             const jid = p.includes("@") ? p : `${p}@s.whatsapp.net`;
             return resolveToPhoneJid(this.db, this.sessionIdName, jid);
           })
         );
-        const result = await this.socket.groupCreate(body.subject, resolvedParticipants);
+        for (const p of resolvedParticipants) {
+          const capBlocked = await this.checkNewChatCap(p);
+          if (capBlocked) return capBlocked;
+        }
+        const result = await this.sendWithBreaker(() => this.socket!.groupCreate(body.subject!, resolvedParticipants));
         return Response.json({ ok: true, id: result.id });
       } catch (err: any) {
         this.log("error", `Group create failed: ${err?.message || err}`);
@@ -1676,12 +1737,22 @@ export class WhatsAppSession implements DurableObject {
       }
       try {
         const groupJid = body.groupJid.includes("@") ? body.groupJid : `${body.groupJid}@g.us`;
+        if (body.action === "add") {
+          const breakerBlocked = this.checkBreakerResponse();
+          if (breakerBlocked) return breakerBlocked;
+        }
         const resolvedParticipants = await Promise.all(
           body.participants.map(async (p) => {
             const jid = p.includes("@") ? p : `${p}@s.whatsapp.net`;
             return resolveToPhoneJid(this.db, this.sessionIdName, jid);
           })
         );
+        if (body.action === "add") {
+          for (const p of resolvedParticipants) {
+            const capBlocked = await this.checkNewChatCap(p);
+            if (capBlocked) return capBlocked;
+          }
+        }
         const result = await this.socket.groupParticipantsUpdate(groupJid, resolvedParticipants, body.action as any);
         return Response.json({ ok: true, participants: result });
       } catch (err: any) {
@@ -3058,6 +3129,8 @@ export class WhatsAppSession implements DurableObject {
                 log: this.log.bind(this),
                 broadcast: this.broadcast.bind(this),
                 allowAutoReply: this.allowAutoReply.bind(this),
+                onOutboundSuccess: () => this.recordOutboundSuccess(),
+                onOutboundFailure: (err) => this.recordOutboundFailure(err),
                 waitUntil: (p) => this.state.waitUntil(p),
               },
               msg,
