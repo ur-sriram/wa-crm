@@ -191,6 +191,42 @@ export function parseSkuTokens(input: string, prefix = "PLS"): ParsedSkuToken[] 
   return [...bySku.entries()].map(([sku, quantity]) => ({ sku, quantity }));
 }
 
+/**
+ * Strips conversational filler from a customer's product question so a raw
+ * message like "do u have hotbox" becomes the useful search term "hotbox".
+ * Explicit SKUs (PLS-0214, PMG28) are preserved verbatim.
+ */
+const PRODUCT_QUERY_STOPWORDS = new Set([
+  "a", "an", "and", "any", "are", "about", "available", "availability", "buy",
+  "can", "cost", "do", "does", "for", "get", "have", "has", "hello", "hey",
+  "hi", "how", "i", "im", "in", "is", "it", "looking", "me", "much", "need",
+  "of", "ok", "okay", "or", "please", "price", "prices", "rate", "show",
+  "some", "something", "stock", "tell", "the", "there", "this", "to", "u",
+  "want", "was", "what", "with", "you", "your",
+]);
+
+export function normalizeProductQuery(input: string): string {
+  const tokens = input
+    .toLowerCase()
+    .split(/[^a-z0-9-]+/)
+    .map((token) => token.trim())
+    .filter((token) => token.length >= 2 && !PRODUCT_QUERY_STOPWORDS.has(token));
+  return tokens.slice(0, 5).join(" ");
+}
+
+/**
+ * Cheap deterministic signal that a message is asking about products/catalogue
+ * rather than a greeting or confirmation. Used as a safety net when the model
+ * does not emit a tool call for a product question.
+ */
+export function hasProductIntent(input: string): boolean {
+  const message = input.toLowerCase();
+  if (/\b(?:pls-\d{3,6}|[a-z]{2,6}\d{2,8})\b/i.test(message)) return true;
+  return /\b(?:have|has|buy|price|prices|cost|rate|stock|available|product|products|item|items|catalogue|catalog|sku|show|suggest|recommend|looking|want|need)\b/.test(
+    message,
+  );
+}
+
 export type CancellationEligibility =
   | { allowed: true; requiresRefund: boolean; requiresManagerApproval: false }
   | { allowed: false; requiresRefund: boolean; requiresManagerApproval: boolean; reason: string };

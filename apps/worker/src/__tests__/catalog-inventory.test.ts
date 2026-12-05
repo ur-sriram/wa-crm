@@ -107,6 +107,13 @@ describe.skipIf(!nodeSqlite)("catalog and atomic inventory service", () => {
     expect(byVariantSku?.matchedVariant?.id).toBe("var-hb-large");
   });
 
+  it("matches colloquial queries such as 'hotbox' and 'do u have hotbox'", async () => {
+    for (const query of ["hotbox", "do u have hotbox", "hot box", "PLS-0032"]) {
+      const results = await searchProducts(ctx.db, "ws1", { query });
+      expect(results.map((p) => p.sku)).toContain("PLS-0032");
+    }
+  });
+
   it("distinguishes stock statuses and flags ambiguous multi-variant SKU selections", async () => {
     const hb = await checkStock(ctx.db, "ws1", { skuOrId: "PLS-0032" });
     expect(hb.found && "needsVariantSelection" in hb && hb.needsVariantSelection).toBe(true);

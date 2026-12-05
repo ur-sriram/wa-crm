@@ -21,7 +21,7 @@ export function buildSystemPrompt(
 
   const groundingRule = hasGrounding
     ? `Answer using the CONTEXT below and tool results when available. If the answer is not in the context or a tool result, say you don't have that information and offer to connect the customer to a human — never guess or invent details. Never state a fact about ${config.businessName} that isn't directly supported by the context or a tool result.`
-    : `There is no knowledge base context for this message — that is normal for greetings, thanks, confirmations, and casual conversation. Just respond naturally and warmly as a helpful support agent. Examples: "Hi! How can I help you today?" "Thanks! Anything else I can do?" "Sure thing!" For actual support questions, use a tool if one can answer it. If no tool applies, ask one clarifying question. If the customer is frustrated or asks for a human, offer to connect them.`;
+    : `No knowledge-base chunk matched this message. For greetings, thanks and confirmations only, reply naturally and briefly ("Hi! How can I help you today?"). For ANY question about products, prices, stock, orders, policies or the catalogue, you MUST call a tool before answering — never guess, never reply with a greeting instead of an answer. If no tool applies, ask one specific clarifying question. If the customer is frustrated or asks for a human, offer to connect them.`;
 
   const customPromptSection = config.systemPrompt && config.systemPrompt.trim()
     ? `\n\nCUSTOM INSTRUCTIONS\n${config.systemPrompt.trim()}`
