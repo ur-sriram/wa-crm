@@ -56,6 +56,7 @@ export function UploadAssetButton({
         onChange={handleFilePicked}
       />
       <Button
+        type="button"
         onClick={() => fileInputRef.current?.click()}
         disabled={uploading}
       >

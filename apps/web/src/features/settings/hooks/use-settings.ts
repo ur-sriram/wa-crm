@@ -16,6 +16,7 @@ import {
   notificationPreferences,
   validateRulePattern,
   assertSafeOutboundUrlWithDns,
+  extractUserAvatarKey,
 } from "@workspace/db"
 import { UserFacingError, withSafeErrors } from "@/lib/errors"
 import { createWebhookInput, createAutoReplyRuleInput, updateAutoReplyRuleInput } from "@/lib/server-schemas"
@@ -74,22 +75,62 @@ export const updateProfile = createServerFn({ method: "POST" })
     withSafeErrors(async ({ data }) => {
       const sessionUser = await requireSessionUser()
       const name = data.name.trim()
-      if (!name) throw new Error("Name can't be empty.")
+      if (!name) throw new UserFacingError("Name can't be empty.")
+
+      const rawImage = data.image?.trim() || null
+      let nextAvatarKey: string | null = null
+      if (rawImage) {
+        if (
+          rawImage.startsWith("/api/media") ||
+          rawImage.startsWith("/media/") ||
+          rawImage.startsWith("user-avatars/")
+        ) {
+          nextAvatarKey = extractUserAvatarKey(rawImage, sessionUser.id)
+          if (!nextAvatarKey) {
+            throw new UserFacingError("Invalid profile photo.")
+          }
+        } else {
+          let parsed: URL
+          try {
+            parsed = new URL(rawImage)
+          } catch {
+            throw new UserFacingError("Invalid profile photo URL.")
+          }
+          if (parsed.protocol !== "https:") {
+            throw new UserFacingError("Profile photo URL must use https://.")
+          }
+        }
+      }
 
       const db = getDb()
+      const current = await db
+        .select({ image: user.image })
+        .from(user)
+        .where(eq(user.id, sessionUser.id))
+        .get()
+
       await db
         .update(user)
-        .set({ name, image: data.image ?? null, updatedAt: new Date() })
+        .set({ name, image: rawImage, updatedAt: new Date() })
         .where(eq(user.id, sessionUser.id))
 
-      return { ok: true, name, image: data.image ?? null }
+      const prevKey = extractUserAvatarKey(current?.image, sessionUser.id)
+      if (prevKey && prevKey !== nextAvatarKey) {
+        try {
+          await createB2Storage(env).delete(prevKey)
+        } catch {
+          // non-fatal -- stale object cleanup failure shouldn't fail profile save
+        }
+      }
+
+      return { ok: true, name, image: rawImage }
     }, "Couldn't update your profile. Please try again.")
   )
 
 // ── Profile photo upload (replaces the old "paste a URL" workflow) ──
-// The file arrives as base64, is validated and stored in R2 under a
+// The file arrives as base64, is validated and stored in Backblaze B2 under a
 // per-user avatars prefix, and the key is returned so the client can
-// resolve it to a public URL via waApi.mediaUrl before saving the profile.
+// resolve it to a proxy URL via waApi.mediaUrl before saving the profile.
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024
 
 export const uploadProfileImage = createServerFn({ method: "POST" })
@@ -109,27 +150,23 @@ export const uploadProfileImage = createServerFn({ method: "POST" })
       const bytes = Uint8Array.from(atob(data.base64), (c) => c.charCodeAt(0))
       const ext = (data.mime.split("/")[1] ?? "png").split(";")[0]
       const mediaKey = `user-avatars/${sessionUser.id}/${crypto.randomUUID()}.${ext}`
-      await createB2Storage(env as any).put(mediaKey, bytes, {
+      await createB2Storage(env).put(mediaKey, bytes, {
         httpMetadata: { contentType: data.mime },
       })
 
-      // Replacing a previous upload? Drop the old R2 object, but only if
-      // it lives under our avatars prefix -- an external (Google, pasted
-      // URL) avatar is someone else's object and stays untouched.
+      // Replacing a previous saved upload? Drop the old B2 object, but only
+      // if it lives under this user's own avatars prefix.
       const current = await db
         .select({ image: user.image })
         .from(user)
         .where(eq(user.id, sessionUser.id))
         .get()
-      const prev = current?.image
-      if (prev) {
+      const prevKey = extractUserAvatarKey(current?.image, sessionUser.id)
+      if (prevKey) {
         try {
-          const prevKey = decodeURIComponent(
-            new URL(prev).pathname.replace(/^\/media\//, "")
-          )
-          if (prevKey.startsWith("user-avatars/")) await createB2Storage(env as any).delete(prevKey)
+          await createB2Storage(env).delete(prevKey)
         } catch {
-          // non-fatal -- unparseable/external URL left alone
+          // non-fatal -- unparseable/external URL or transient delete error
         }
       }
 
