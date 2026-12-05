@@ -1,0 +1,131 @@
+diff --git a/node_modules/@whiskeysockets/baileys/lib/Socket/messages-recv.js b/node_modules/@whiskeysockets/baileys/lib/Socket/messages-recv.js
+index f2003ac..c56256f 100644
+--- a/node_modules/@whiskeysockets/baileys/lib/Socket/messages-recv.js
++++ b/node_modules/@whiskeysockets/baileys/lib/Socket/messages-recv.js
+@@ -359,7 +359,12 @@ export const makeMessagesRecvSocket = (config) => {
+         }
+     };
+     const sendMessageAck = async (node, errorCode) => {
+-        const stanza = buildAckStanza(node, errorCode, authState.creds.me.id);
++        // companion_reg_refresh arrives before creds.me is populated.
++        // WA requires its ACK to finalize QR pairing - skipping it causes
++        // the phone to show "check your network". Use a fallback id so the
++        // ack is delivered without crashing on undefined creds.me.id.
++        const meId = authState.creds.me?.id || '0@s.whatsapp.net';
++        const stanza = buildAckStanza(node, errorCode, meId);
+         logger.debug({ recv: { tag: node.tag, attrs: node.attrs }, sent: stanza.attrs }, 'sent ack');
+         await sendNode(stanza);
+     };
+diff --git a/node_modules/@whiskeysockets/baileys/lib/Socket/socket.js b/node_modules/@whiskeysockets/baileys/lib/Socket/socket.js
+index ae34a8f..d980863 100644
+--- a/node_modules/@whiskeysockets/baileys/lib/Socket/socket.js
++++ b/node_modules/@whiskeysockets/baileys/lib/Socket/socket.js
+@@ -690,6 +690,9 @@ export const makeSocket = (config) => {
+     ws.on('close', () => void end(new Boom('Connection Terminated', { statusCode: DisconnectReason.connectionClosed })));
+     // the server terminated the connection
+     ws.on('CB:xmlstreamend', () => void end(new Boom('Connection Terminated by Server', { statusCode: DisconnectReason.connectionClosed })));
++    // Re-renders the QR currently on screen. Set while a pairing QR flow is
++    // live on this connection, undefined otherwise.
++    let refreshPairingQR;
+     // QR gen
+     ws.on('CB:iq,type:set,pair-device', async (stanza) => {
+         const iq = {
+@@ -705,7 +708,18 @@ export const makeSocket = (config) => {
+         const refNodes = getBinaryNodeChildren(pairDeviceNode, 'ref');
+         const noiseKeyB64 = Buffer.from(creds.noiseKey.public).toString('base64');
+         const identityKeyB64 = Buffer.from(creds.signedIdentityKey.public).toString('base64');
+-        const advB64 = creds.advSecretKey;
++        // creds.advSecretKey is read per render rather than captured once:
++        // a companion_reg_refresh rotates it mid-flow.
++        let currentRef;
++        const renderQR = (ref) => {
++            const qr = buildPairingQRData(ref, noiseKeyB64, identityKeyB64, creds.advSecretKey, browser);
++            ev.emit('connection.update', { qr });
++        };
++        refreshPairingQR = () => {
++            if (currentRef !== undefined && ws.isOpen) {
++                renderQR(currentRef);
++            }
++        };
+         let qrMs = qrTimeout || 60000; // time to let a QR live
+         const genPairQR = () => {
+             if (!ws.isOpen) {
+@@ -716,14 +730,37 @@ export const makeSocket = (config) => {
+                 void end(new Boom('QR refs attempts ended', { statusCode: DisconnectReason.timedOut }));
+                 return;
+             }
+-            const ref = refNode.content.toString('utf-8');
+-            const qr = buildPairingQRData(ref, noiseKeyB64, identityKeyB64, advB64, browser);
+-            ev.emit('connection.update', { qr });
++            currentRef = refNode.content.toString('utf-8');
++            renderQR(currentRef);
+             qrTimer = setTimeout(genPairQR, qrMs);
+             qrMs = qrTimeout || 20000; // shorter subsequent qrs
+         };
+         genPairQR();
+     });
++    // The server retiring an unpaired companion's registration material
++    // (WhiskeySockets/Baileys#2737, port of PR #2765). WA Web answers by
++    // minting a new adv secret and re-rendering the QR; only acking (the
++    // generic notification path does that) leaves the QR advertising a
++    // retired secret, so the phone shows "Couldn't link device".
++    ws.on('CB:notification,type:companion_reg_refresh', (node) => {
++        if (!getBinaryNodeChild(node, 'companion_reg_refresh') && !getBinaryNodeChild(node, 'pair-device-rotate-qr')) {
++            logger.warn({ node }, 'companion_reg_refresh carries neither expected child; ignoring');
++            return;
++        }
++        // creds.me is set by pair-success and by requestPairingCode; in both
++        // cases the adv secret is what the pairing is verified against, so
++        // re-minting it would break the session.
++        if (creds.me) {
++            logger.debug({ id: node.attrs.id }, 'companion_reg_refresh on a registered session; keeping the adv secret');
++            return;
++        }
++        creds.advSecretKey = randomBytes(32).toString('base64');
++        ev.emit('creds.update', { advSecretKey: creds.advSecretKey });
++        logger.info({ id: node.attrs.id }, 'rotated the adv secret the server asked to retire; re-rendering the pairing QR');
++        // Re-render the ref already on screen and leave qrTimer alone: the
++        // ref has not expired, only the secret it advertises changed.
++        refreshPairingQR?.();
++    });
+     // device paired for the first time
+     // if device pairs successfully, the server asks to restart the connection
+     ws.on('CB:iq,,pair-success', async (stanza) => {
+diff --git a/node_modules/@whiskeysockets/baileys/lib/Utils/crypto.js b/node_modules/@whiskeysockets/baileys/lib/Utils/crypto.js
+index 5534efc..f0ef601 100644
+--- a/node_modules/@whiskeysockets/baileys/lib/Utils/crypto.js
++++ b/node_modules/@whiskeysockets/baileys/lib/Utils/crypto.js
+@@ -1,4 +1,5 @@
+ import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'crypto';
++import { gcm } from '@noble/ciphers/aes.js';
+ import * as curve from 'libsignal/src/curve.js';
+ import { KEY_BUNDLE_TYPE } from '../Defaults/index.js';
+ export { md5, hkdf } from 'whatsapp-rust-bridge';
+@@ -42,23 +43,16 @@ const GCM_TAG_LENGTH = 128 >> 3;
+  * where the tag tag is suffixed to the ciphertext
+  * */
+ export function aesEncryptGCM(plaintext, key, iv, additionalData) {
+-    const cipher = createCipheriv('aes-256-gcm', key, iv);
+-    cipher.setAAD(additionalData);
+-    return Buffer.concat([cipher.update(plaintext), cipher.final(), cipher.getAuthTag()]);
++    const cipher = gcm(key, iv, additionalData && additionalData.length ? additionalData : undefined);
++    return Buffer.from(cipher.encrypt(plaintext));
+ }
+ /**
+  * decrypt AES 256 GCM;
+  * where the auth tag is suffixed to the ciphertext
+  * */
+ export function aesDecryptGCM(ciphertext, key, iv, additionalData) {
+-    const decipher = createDecipheriv('aes-256-gcm', key, iv);
+-    // decrypt additional adata
+-    const enc = ciphertext.slice(0, ciphertext.length - GCM_TAG_LENGTH);
+-    const tag = ciphertext.slice(ciphertext.length - GCM_TAG_LENGTH);
+-    // set additional data
+-    decipher.setAAD(additionalData);
+-    decipher.setAuthTag(tag);
+-    return Buffer.concat([decipher.update(enc), decipher.final()]);
++    const decipher = gcm(key, iv, additionalData && additionalData.length ? additionalData : undefined);
++    return Buffer.from(decipher.decrypt(ciphertext));
+ }
+ export function aesEncryptCTR(plaintext, key, iv) {
+     const cipher = createCipheriv('aes-256-ctr', key, iv);
