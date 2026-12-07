@@ -2,6 +2,8 @@
 // the pipeline UI, the inbox header and the realtime cache patcher so all three
 // agree on statuses, cache keys and the shape of a ticket card.
 
+import { hasPermission } from "@workspace/db"
+
 export const TICKET_STATUSES = ["issue", "progress", "completed"] as const
 export type TicketStatus = (typeof TICKET_STATUSES)[number]
 
@@ -15,7 +17,33 @@ export const TICKET_COLUMNS = [
   color: string
 }>
 
-export const TICKET_NUMBER_PATTERN = /^TKT-\d{8}-\d{4}$/
+/** Worker escalations and manual tickets use TKT-YYYYMMDD-XXXX, where the
+ *  suffix is uppercase alphanumeric (the engine derives it from CSPRNG bytes).
+ *  Rows migrated before ticket numbers existed carry TKT-XXXXXXXX (the first
+ *  eight UUID hex chars). Both are real ticket IDs; lowercase/garbage is not. */
+export const TICKET_NUMBER_PATTERN = /^(?:TKT-\d{8}-[A-Z0-9]{4}|TKT-[A-Z0-9]{8})$/
+
+/**
+ * Capabilities for the ticket controls, derived from the same role/permissions
+ * that the `/_app` route context exposes. Mirrors the server functions'
+ * `requirePermission(..., "manage_tickets")` and the `/inbox` route's
+ * `view_inbox` guard, so the UI never offers an action the server will deny.
+ */
+export function ticketCapabilities(access: {
+  role: string | null | undefined
+  permissions: readonly string[]
+}) {
+  return {
+    canManageTickets: hasPermission(access.role, "manage_tickets", [...access.permissions]),
+    canViewInbox: hasPermission(access.role, "view_inbox", [...access.permissions]),
+  }
+}
+
+/** Engine-sent ticket events sometimes omit `workspaceId`; like apply-event.ts,
+ *  consumers fall back to the workspace their own socket/query is scoped to. */
+export function eventWorkspaceId(fromEvent: string | undefined, workspaceId: string): string {
+  return fromEvent || workspaceId
+}
 
 export function isTicketStatus(value: unknown): value is TicketStatus {
   return typeof value === "string" && (TICKET_STATUSES as readonly string[]).includes(value)

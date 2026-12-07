@@ -8,7 +8,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@workspace/ui/components/dropdown-menu"
-import { Link } from "@tanstack/react-router"
+import { Link, useRouteContext } from "@tanstack/react-router"
 import {
   GripVerticalIcon,
   MoreHorizontalIcon,
@@ -16,7 +16,11 @@ import {
 } from "lucide-react"
 import { cn } from "@workspace/ui/lib/utils"
 import type { TicketCardData, TicketStatus } from "../lib/ticket-board"
-import { TICKET_COLUMNS, ticketSummaryExcerpt } from "../lib/ticket-board"
+import {
+  TICKET_COLUMNS,
+  ticketCapabilities,
+  ticketSummaryExcerpt,
+} from "../lib/ticket-board"
 
 export type { TicketCardData, TicketStatus }
 
@@ -35,6 +39,11 @@ export function TicketCard({
 }) {
   const { attributes, listeners, setNodeRef, transform, isDragging } =
     useDraggable({ id: ticket.id, data: { ticket } })
+  const { role, permissions } = useRouteContext({ from: "/_app" })
+  // Moving a ticket is a manage_tickets write; /inbox needs view_inbox.
+  const { canManageTickets, canViewInbox } = ticketCapabilities({ role, permissions })
+  const canOpenChat = canViewInbox && !!ticket.conversationId
+  const hasActions = canManageTickets || canOpenChat
 
   return (
     <div
@@ -46,15 +55,17 @@ export function TicketCard({
       )}
     >
       <div className="flex items-start gap-1.5">
-        <button
-          type="button"
-          {...attributes}
-          {...listeners}
-          aria-label="Drag to move ticket"
-          className="mt-0.5 flex size-5 shrink-0 cursor-grab touch-none items-center justify-center rounded text-muted-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring active:cursor-grabbing"
-        >
-          <GripVerticalIcon className="size-3.5" />
-        </button>
+        {canManageTickets && (
+          <button
+            type="button"
+            {...attributes}
+            {...listeners}
+            aria-label="Drag to move ticket"
+            className="mt-0.5 flex size-5 shrink-0 cursor-grab touch-none items-center justify-center rounded text-muted-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring active:cursor-grabbing"
+          >
+            <GripVerticalIcon className="size-3.5" />
+          </button>
+        )}
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-mono text-[11px] tracking-tight text-muted-foreground">
@@ -71,59 +82,67 @@ export function TicketCard({
             {ticket.customerPhone ?? "WhatsApp contact"}
           </p>
         </div>
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label={`Actions for ${ticket.ticketNumber ?? "ticket"}`}
-                className="-mr-1 -mt-1 size-7 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
-              />
-            }
-          >
-            <MoreHorizontalIcon className="size-4" />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            {TICKET_COLUMNS.filter((c) => c.status !== ticket.status).map((column) => (
-              <DropdownMenuItem
-                key={column.status}
-                onClick={() => onMove(ticket, column.status)}
-              >
-                Move to {column.label}
-              </DropdownMenuItem>
-            ))}
-            {ticket.conversationId && (
-              <DropdownMenuItem
-                nativeButton={false}
-                render={
-                  <Link
-                    to="/inbox"
-                    search={{ conversationId: ticket.conversationId }}
-                  />
-                }
-              >
-                <MessageSquareIcon />
-                Open chat
-              </DropdownMenuItem>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        {hasActions && (
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`Actions for ${ticket.ticketNumber ?? "ticket"}`}
+                  className="-mr-1 -mt-1 size-7 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
+                />
+              }
+            >
+              <MoreHorizontalIcon className="size-4" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {canManageTickets &&
+                TICKET_COLUMNS.filter((c) => c.status !== ticket.status).map((column) => (
+                  <DropdownMenuItem
+                    key={column.status}
+                    onClick={() => onMove(ticket, column.status)}
+                  >
+                    Move to {column.label}
+                  </DropdownMenuItem>
+                ))}
+              {canOpenChat && (
+                <DropdownMenuItem
+                  nativeButton={false}
+                  render={
+                    <Link
+                      to="/inbox"
+                      search={{ conversationId: ticket.conversationId! }}
+                    />
+                  }
+                >
+                  <MessageSquareIcon />
+                  Open chat
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
       </div>
 
-      <p className="mt-2 line-clamp-2 pl-6 text-xs leading-relaxed text-muted-foreground">
+      <p
+        className={cn(
+          "mt-2 line-clamp-2 text-xs leading-relaxed text-muted-foreground",
+          canManageTickets && "pl-6"
+        )}
+      >
         {ticketSummaryExcerpt(ticket.summary)}
       </p>
 
-      {ticket.conversationId && (
+      {canOpenChat && (
         <Button
           variant="ghost"
           size="sm"
           nativeButton={false}
           render={
-            <Link to="/inbox" search={{ conversationId: ticket.conversationId }} />
+            <Link to="/inbox" search={{ conversationId: ticket.conversationId! }} />
           }
-          className="mt-2 h-7 gap-1.5 pl-6 text-xs"
+          className={cn("mt-2 h-7 gap-1.5 text-xs", canManageTickets && "pl-6")}
         >
           <MessageSquareIcon className="size-3.5" />
           Open chat
