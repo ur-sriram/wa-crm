@@ -16,6 +16,7 @@ import { createMediaStorage } from "../lib/media-storage";
 import { indexMessageForSearch } from "../search";
 import { TtlCache } from "../ttl-cache";
 import { simulateReadBeforeReply, simulateTyping } from "./outbound-guard";
+import { hasActiveSupportTicket, touchActiveTicket } from "../ai-agent/tickets";
 
 // Coalesce rapid consecutive inbound messages from the same customer before
 // triggering an AI reply (e.g. "do u have hotbox" followed 300ms later by
@@ -232,6 +233,21 @@ export async function processLiveMessage(
       senderJid: parsed.participant ?? null,
     }).catch((err: any) => ctx.log("error", `Search indexing failed: ${err?.message || err}`));
     if (ctx.waitUntil) ctx.waitUntil(indexWork);
+  }
+
+  // A human owns this chat while a ticket is issue/progress: keep syncing
+  // messages to D1 + the UI, but stay completely silent. Resume automatically
+  // once the ticket is marked completed (no active row).
+  if (!parsed.fromMe) {
+    try {
+      if (await hasActiveSupportTicket(ctx.env.DB, ctx.workspaceId, conversationId, parsed.remoteJid)) {
+        await touchActiveTicket(ctx.env.DB, ctx.workspaceId, conversationId);
+        ctx.log("info", `AI auto-reply paused: active support ticket for ${conversationId}`);
+        return;
+      }
+    } catch (err: any) {
+      ctx.log("warn", `Support-ticket check failed: ${err?.message || err}`);
+    }
   }
 
   // Auto-reply: keyword rules first (deterministic, cheap), then the AI

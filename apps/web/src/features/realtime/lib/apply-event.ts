@@ -3,6 +3,11 @@ import {
   conversationCountsKey,
   patchConversationCaches,
 } from "@/features/inbox/lib/conversation-cache"
+import {
+  conversationTicketKey,
+  pipelineBoardKey,
+  ticketCountsKey,
+} from "@/features/pipeline/lib/ticket-board"
 import type {
   CampaignProgressEvent,
   ConversationPatch,
@@ -206,6 +211,20 @@ export function applyRealtimeEvent(
         queryKey: ["scheduled-messages", workspaceId],
       })
       break
+    case "ticket-update": {
+      // One ticket move affects the board, the sidebar bubble and whichever
+      // inbox thread owns the ticket. Invalidate only mounted queries; all
+      // three caches are keyed by workspace so a foreign event can't leak in.
+      const ws = event.workspaceId || workspaceId
+      queryClient.invalidateQueries({ queryKey: pipelineBoardKey(ws) })
+      queryClient.invalidateQueries({ queryKey: ticketCountsKey(ws) })
+      if (event.conversationId) {
+        queryClient.invalidateQueries({
+          queryKey: conversationTicketKey(ws, event.conversationId),
+        })
+      }
+      break
+    }
     case "commerce-update":
       queryClient.invalidateQueries({ queryKey: ["orders", workspaceId] })
       queryClient.invalidateQueries({ queryKey: ["order-detail", workspaceId] })

@@ -474,6 +474,79 @@ export const verifyOrderPaymentFn = createServerFn({ method: "POST" })
     }, "Couldn't verify Stripe payment status.")
   )
 
+export const createDelhiveryShipmentFn = createServerFn({ method: "POST" })
+  .validator(
+    (data: {
+      workspaceId: string
+      orderId: string
+      forceNew?: boolean
+      sendWhatsapp?: boolean
+      pickupLocation?: string
+    }) => data
+  )
+  .handler(
+    withSafeErrors(async ({ data }) => {
+      const { userId } = await requirePermission(data.workspaceId, "manage_orders")
+      return readEngineJson<{
+        ok: boolean
+        waybill: string
+        trackingUrl: string
+        courierName: string
+        status: OrderStatus
+        deliveryStatus: DeliveryStatus
+        reused: boolean
+        simulated: boolean
+        whatsappNotified: boolean
+      }>(`/commerce/orders/${data.orderId}/delhivery/create`, data.workspaceId, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          userId,
+          forceNew: data.forceNew ?? false,
+          sendWhatsapp: data.sendWhatsapp ?? true,
+          ...(data.pickupLocation ? { pickupLocation: data.pickupLocation } : {}),
+        }),
+      })
+    }, "Couldn't generate Delhivery shipment & tracking.")
+  )
+
+export const syncDelhiveryTrackingFn = createServerFn({ method: "POST" })
+  .validator(
+    (data: {
+      workspaceId: string
+      orderId: string
+      sendWhatsapp?: boolean
+      advanceTestStage?: boolean
+    }) => data
+  )
+  .handler(
+    withSafeErrors(async ({ data }) => {
+      const { userId } = await requirePermission(data.workspaceId, "manage_orders")
+      return readEngineJson<{
+        ok: boolean
+        status: OrderStatus
+        deliveryStatus: DeliveryStatus
+        changed: boolean
+        whatsappNotified: boolean
+        tracking: {
+          waybill: string
+          trackingUrl: string
+          statusText: string
+          location?: string
+          simulated: boolean
+        }
+      }>(`/commerce/orders/${data.orderId}/delhivery/sync`, data.workspaceId, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          userId,
+          sendWhatsapp: data.sendWhatsapp ?? true,
+          advanceTestStage: data.advanceTestStage ?? false,
+        }),
+      })
+    }, "Couldn't sync Delhivery tracking status.")
+  )
+
 export const cancelOrderAdminFn = createServerFn({ method: "POST" })
   .validator(
     (data: {

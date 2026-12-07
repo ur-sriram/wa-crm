@@ -100,6 +100,19 @@ export interface CommerceUpdateEvent {
   entityId?: string
 }
 
+/** A support ticket was raised or moved (worker AI engine or CRM status change).
+ *  Same payload is pushed by the WhatsAppSession DO over every workspace socket. */
+export interface TicketUpdateEvent {
+  type: "ticket-update"
+  /** Optional: the engine may stamp the emitting session; consumers that read
+   *  event.sessionId generically stay type-safe either way. */
+  sessionId?: string
+  ticketId: string
+  conversationId: string
+  status: "issue" | "progress" | "completed"
+  workspaceId: string
+}
+
 export interface OtherEvent {
   type: "presence.update" | "call"
   sessionId: string
@@ -116,6 +129,7 @@ export type RealtimeEvent =
   | SocketOpenEvent
   | MessageMutationEvent
   | CommerceUpdateEvent
+  | TicketUpdateEvent
   | OtherEvent
 
 export type RealtimeListener = (event: RealtimeEvent) => void

@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
@@ -27,6 +27,7 @@ import {
   RefreshCwIcon,
   SearchIcon,
   Trash2Icon,
+  UploadIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 import { useDebouncedValue } from "@/hooks/use-debounced-value"
@@ -41,6 +42,10 @@ import {
   
 } from "../hooks/use-knowledge"
 import type {KnowledgeCategory, KnowledgeEntryDto} from "../hooks/use-knowledge";
+import { ingestAgentDocument } from "@/features/agent/hooks/use-agent"
+import { extractTextFromDocument } from "@/features/agent/lib/extract-document"
+
+const MAX_IMPORT_CHARS = 100_000
 
 export function KnowledgeManager({ workspaceId }: { workspaceId: string }) {
   const queryClient = useQueryClient()
@@ -55,6 +60,12 @@ export function KnowledgeManager({ workspaceId }: { workspaceId: string }) {
   const [content, setContent] = useState("")
   const [enabled, setEnabled] = useState(true)
   const [sortOrder, setSortOrder] = useState("0")
+
+  const [importOpen, setImportOpen] = useState(false)
+  const [importSource, setImportSource] = useState("")
+  const [importText, setImportText] = useState("")
+  const [importLoading, setImportLoading] = useState(false)
+  const importFileRef = useRef<HTMLInputElement>(null)
 
   const entriesQuery = useQuery({
     queryKey: ["knowledge-entries", workspaceId, categoryFilter, debouncedSearch],
@@ -126,6 +137,49 @@ export function KnowledgeManager({ workspaceId }: { workspaceId: string }) {
     onError: (err) => toast.error(err instanceof Error ? err.message : "Sync failed"),
   })
 
+  function openImport() {
+    setImportSource("")
+    setImportText("")
+    setImportOpen(true)
+  }
+
+  async function handleImportFile(file?: File | null) {
+    if (!file) return
+    setImportLoading(true)
+    try {
+      const { source, text } = await extractTextFromDocument(file)
+      setImportSource(source)
+      setImportText(text)
+      toast.success(`Loaded ${file.name} — review the text, then import`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Couldn't read that file.")
+    } finally {
+      setImportLoading(false)
+      if (importFileRef.current) importFileRef.current.value = ""
+    }
+  }
+
+  const importMutation = useMutation({
+    mutationFn: () =>
+      ingestAgentDocument({
+        data: {
+          workspaceId,
+          source: importSource.trim(),
+          text: importText,
+          docId: importSource.trim() || undefined,
+        },
+      }),
+    onSuccess: (res: { chunks?: number } | undefined) => {
+      queryClient.invalidateQueries({ queryKey: ["agent-knowledge", workspaceId] })
+      queryClient.invalidateQueries({ queryKey: ["knowledge-entries", workspaceId] })
+      toast.success(`Imported ${res?.chunks ?? 0} chunk(s) into the knowledge base`)
+      setImportOpen(false)
+      setImportSource("")
+      setImportText("")
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Import failed"),
+  })
+
   const entries = entriesQuery.data ?? []
 
   return (
@@ -166,6 +220,10 @@ export function KnowledgeManager({ workspaceId }: { workspaceId: string }) {
         </div>
 
         <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={openImport}>
+            <UploadIcon className="me-1.5 size-3.5" />
+            Import Document
+          </Button>
           <Button
             variant="outline"
             size="sm"
@@ -337,6 +395,77 @@ export function KnowledgeManager({ workspaceId }: { workspaceId: string }) {
               </Button>
             </div>
           </form>
+        </SheetContent>
+      </Sheet>
+
+      <Sheet open={importOpen} onOpenChange={setImportOpen}>
+        <SheetContent className="w-full overflow-y-auto sm:max-w-lg">
+          <SheetHeader>
+            <SheetTitle>Import Document (.pdf / .txt / .md)</SheetTitle>
+            <SheetDescription>
+              Text is extracted in your browser and indexed for the AI agent.
+              Re-importing the same file name replaces the previous version.
+            </SheetDescription>
+          </SheetHeader>
+          <div className="flex flex-col gap-4 px-6 py-4">
+            <input
+              ref={importFileRef}
+              type="file"
+              accept=".pdf,.txt,.md,.markdown"
+              className="hidden"
+              onChange={(e) => handleImportFile(e.target.files?.[0])}
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={importLoading}
+                onClick={() => importFileRef.current?.click()}
+              >
+                {importLoading ? (
+                  <Loader2Icon className="me-1.5 size-3.5 animate-spin" />
+                ) : (
+                  <UploadIcon className="me-1.5 size-3.5" />
+                )}
+                Choose file
+              </Button>
+              <span className="truncate text-xs text-muted-foreground">
+                {importSource || "No document selected"}
+              </span>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="kb-import-text">Extracted text (review before importing)</Label>
+              <Textarea
+                id="kb-import-text"
+                rows={6}
+                value={importText}
+                onChange={(e) => setImportText(e.target.value)}
+                placeholder="Text from your document appears here…"
+              />
+              <p className="text-xs text-muted-foreground">
+                {importText.length.toLocaleString()} / {MAX_IMPORT_CHARS.toLocaleString()} characters
+              </p>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setImportOpen(false)}>
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                disabled={
+                  !importSource.trim() ||
+                  !importText.trim() ||
+                  importText.length > MAX_IMPORT_CHARS ||
+                  importMutation.isPending
+                }
+                onClick={() => importMutation.mutate()}
+              >
+                {importMutation.isPending && <Loader2Icon className="me-1.5 size-4 animate-spin" />}
+                Import
+              </Button>
+            </div>
+          </div>
         </SheetContent>
       </Sheet>
     </div>

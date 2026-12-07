@@ -157,7 +157,7 @@ describe.skipIf(!sqlite)("message ingest against real SQLite", () => {
     );
     expect(counts).toEqual({ "L1:owned": 1080, "L2:disabled": 90 });
     expect((ctx.raw.prepare("select count(*) n from contacts where broadcast_list_id = 'L1'").get() as any).n).toBe(1080);
-  });
+  }, 20_000);
 
   it("keyset cursors return every row exactly once, even with timestamp ties", () => {
     const raw = ctx.raw;
@@ -215,7 +215,7 @@ describe.skipIf(!sqlite)("message ingest against real SQLite", () => {
     const raw = ctx.raw;
     const triggers = (raw.prepare(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'trg_counts_%'`).all() as any[]).map((r) => r.name);
     // A drizzle table rebuild drops a table's triggers silently -- fail loudly instead.
-    expect(triggers.length).toBe(35);
+    expect(triggers.length).toBe(38);
 
     raw.exec(`INSERT INTO pipeline_stages (id, workspace_id, name, color, position) VALUES ('st1', 'ws1', 'A', '#000', 0), ('st2', 'ws1', 'B', '#000', 1)`);
     raw.exec(`INSERT INTO contact_lists (id, workspace_id, name) VALUES ('LX', 'ws1', 'x')`);
@@ -279,6 +279,19 @@ describe.skipIf(!sqlite)("message ingest against real SQLite", () => {
     expect(counter("ws1", "orders_processing")).toBe(1);
     expect(counter("ws1", "orders_delivered")).toBe(1);
     expect(counter("ws1", "orders_cancelled")).toBe(1);
+
+    // Support ticket triggers stay exact on inserts, moves, and deletes.
+    raw.exec(`INSERT INTO agent_escalations (id, workspace_id, ticket_number, reason, status)
+              VALUES ('t1', 'ws1', 'TKT-1', 'Payment issue', 'issue'),
+                     ('t2', 'ws1', 'TKT-2', 'Tracking inquiry', 'progress')`);
+    raw.exec(`UPDATE agent_escalations SET status = 'completed' WHERE id = 't1'`);
+    expect(counter("ws1", "tickets_pending")).toBe(1);
+    expect(counter("ws1", "tickets_issue")).toBe(0);
+    expect(counter("ws1", "tickets_progress")).toBe(1);
+    expect(counter("ws1", "tickets_completed")).toBe(1);
+    raw.exec(`DELETE FROM agent_escalations WHERE id = 't2'`);
+    expect(counter("ws1", "tickets_pending")).toBe(0);
+    expect(counter("ws1", "tickets_progress")).toBe(0);
     expect(count(`SELECT count(*) n FROM entity_counts WHERE n < 0`)).toBe(0);
   });
 

@@ -26,7 +26,7 @@ import {
   TableHeader,
   TableRow,
 } from "@workspace/ui/components/table"
-import { DownloadIcon, SearchIcon } from "lucide-react"
+import { DownloadIcon, ExternalLinkIcon, SearchIcon } from "lucide-react"
 import { toast } from "sonner"
 import { LoadMoreButton } from "@/components/load-more-button"
 import { useDebouncedValue } from "@/hooks/use-debounced-value"
@@ -247,9 +247,29 @@ export function OrdersTable({
                     </Badge>
                   </TableCell>
                   <TableCell className="text-xs text-muted-foreground">
-                    {ord.trackingId
-                      ? `${ord.courierName ? `${ord.courierName}: ` : ""}${ord.trackingId}`
-                      : ord.deliveryStatus.replace(/_/g, " ")}
+                    {ord.trackingId && ord.trackingUrl ? (
+                      <div className="flex flex-col gap-0.5">
+                        <a
+                          href={ord.trackingUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          className="inline-flex items-center gap-1 font-mono font-medium text-primary underline underline-offset-2 hover:text-primary/80"
+                        >
+                          {ord.courierName ? `${ord.courierName}: ` : ""}
+                          {ord.trackingId}
+                          <ExternalLinkIcon className="size-3 shrink-0" />
+                        </a>
+                        <span className="capitalize">{ord.deliveryStatus.replace(/_/g, " ")}</span>
+                      </div>
+                    ) : ord.trackingId ? (
+                      <span>
+                        {ord.courierName ? `${ord.courierName}: ` : ""}
+                        {ord.trackingId}
+                      </span>
+                    ) : (
+                      <span className="capitalize">{ord.deliveryStatus.replace(/_/g, " ")}</span>
+                    )}
                   </TableCell>
                   <TableCell className="text-right font-semibold tabular-nums">
                     {formatMoney(ord.totalCents, ord.currency)}

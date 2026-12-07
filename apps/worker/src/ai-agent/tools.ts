@@ -12,11 +12,11 @@ import {
   deals,
   pipelineStages,
   notes,
-  agentEscalations,
   agentWebhookTools,
 } from "@workspace/db";
 import type { AgentContext, AgentEnv, ToolDefinition, ToolSchema } from "./types";
 import { registerCommerceTools } from "./commerce-tools";
+import { createOrUpdateEscalationTicket } from "./tickets";
 
 /**
  * Central place to register shipped tools. Each tool is self-contained
@@ -381,13 +381,17 @@ const escalateToHumanTool: ToolDefinition = {
     required: ["reason"],
   },
   handler: async (args, ctx) => {
-    const db = createDb(ctx.env.DB);
-    await db.insert(agentEscalations).values({
+    const reason = String(args.reason ?? "No reason given").slice(0, 500);
+    // Central service handles numbering, customer enrichment, AI summary,
+    // dedupe of active tickets and the live `ticket-update` broadcast.
+    await createOrUpdateEscalationTicket(ctx.env.DB, {
       workspaceId: ctx.workspaceId,
       conversationId: ctx.conversationId ?? null,
       remoteJid: ctx.remoteJid ?? null,
-      reason: String(args.reason ?? "No reason given").slice(0, 500),
-    });
+      customerPhone: ctx.customerPhone,
+      reason,
+      transcript: args.transcript ? String(args.transcript).slice(0, 2000) : undefined,
+    }, { env: ctx.env });
     return "Escalated to a human agent — they'll follow up shortly.";
   },
 };

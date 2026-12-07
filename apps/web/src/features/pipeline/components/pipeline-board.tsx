@@ -4,52 +4,73 @@ import {
   DragOverlay,
   PointerSensor,
   useSensor,
-  useSensors
-  
-  
+  useSensors,
 } from "@dnd-kit/core"
-import type {DragEndEvent, DragStartEvent} from "@dnd-kit/core";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
+import type { DragEndEvent, DragStartEvent } from "@dnd-kit/core"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { Button } from "@workspace/ui/components/button"
+import { Input } from "@workspace/ui/components/input"
+import { Label } from "@workspace/ui/components/label"
+import { Textarea } from "@workspace/ui/components/textarea"
 import {
-  getPipeline,
-  getStageDeals,
-  createDeal,
-  moveDeal,
-  updateDeal,
-  deleteDeal,
-} from "../hooks/use-pipeline"
-import { PipelineColumn  } from "./pipeline-column"
-import type {Stage} from "./pipeline-column";
-import { DealCard  } from "./deal-card"
-import type {Deal} from "./deal-card";
-import { CreateDealDialog  } from "./create-deal-dialog"
-import type {DealInput} from "./create-deal-dialog";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@workspace/ui/components/alert-dialog"
-import { toast } from "sonner"
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger,
+} from "@workspace/ui/components/sheet"
 import { Panel } from "@workspace/ui/components/panel"
+import { Loader2Icon, PlusIcon, SearchIcon } from "lucide-react"
+import { toast } from "sonner"
+import { useDebouncedValue } from "@/hooks/use-debounced-value"
 import { PipelineBoardSkeleton } from "@/components/skeletons"
+import {
+  getTicketsBoard,
+  getStageTickets,
+  createManualTicket,
+  updateTicketStatus,
+} from "../hooks/use-pipeline"
+import { PipelineColumn } from "./pipeline-column"
+import type { TicketColumn } from "./pipeline-column"
+import { TicketCard } from "./ticket-card"
+import type { TicketCardData, TicketStatus } from "../lib/ticket-board"
+import {
+  TICKET_COLUMNS,
+  isTicketStatus,
+  pipelineBoardKey,
+  ticketCountsKey,
+} from "../lib/ticket-board"
+
+interface BoardData {
+  tickets: TicketCardData[]
+  columns: Array<{
+    status: TicketStatus
+    total: number
+    hasMore: boolean
+    nextCursor: string | null
+  }>
+  pending: number
+  query: string
+}
 
 export function PipelineBoard({ workspaceId }: { workspaceId: string }) {
   const queryClient = useQueryClient()
-  const queryKey = ["pipeline", workspaceId]
-  const [activeDeal, setActiveDeal] = useState<Deal | null>(null)
-  const [editingDeal, setEditingDeal] = useState<Deal | null>(null)
-  const [deleteTarget, setDeleteTarget] = useState<Deal | null>(null)
+  const [search, setSearch] = useState("")
+  const q = useDebouncedValue(search.trim(), 300)
+  const queryKey = [...pipelineBoardKey(workspaceId), q] as const
+  const [activeTicket, setActiveTicket] = useState<TicketCardData | null>(null)
   // Must stay above the isLoading early return (Rules of Hooks).
-  const [loadingStageId, setLoadingStageId] = useState<string | null>(null)
+  const [loadingStatus, setLoadingStatus] = useState<TicketStatus | null>(null)
+  const [sheetOpen, setSheetOpen] = useState(false)
+  const [newName, setNewName] = useState("")
+  const [newPhone, setNewPhone] = useState("")
+  const [newSummary, setNewSummary] = useState("")
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading } = useQuery<BoardData>({
     queryKey,
-    queryFn: () => getPipeline({ data: { workspaceId } }),
+    queryFn: () => getTicketsBoard({ data: { workspaceId, query: q } }),
     staleTime: 15_000,
   })
 
@@ -57,48 +78,18 @@ export function PipelineBoard({ workspaceId }: { workspaceId: string }) {
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
   )
 
-  const createMutation = useMutation({
-    mutationFn: (vars: DealInput) =>
-      createDeal({ data: { workspaceId, ...vars } }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey })
-      toast.success("Deal created")
-    },
-  })
-
-  const updateMutation = useMutation({
-    mutationFn: ({ dealId, ...vars }: DealInput & { dealId: string }) =>
-      updateDeal({ data: { workspaceId, ...vars, dealId } }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey })
-      toast.success("Deal updated")
-    },
-  })
-
-  const deleteMutation = useMutation({
-    mutationFn: (dealId: string) => deleteDeal({ data: { dealId } }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey })
-      toast.success("Deal deleted")
-    },
-  })
-
   const moveMutation = useMutation({
-    mutationFn: (vars: { dealId: string; stageId: string; position: number }) =>
-      moveDeal({ data: vars }),
-    // Optimistic: the board should feel instant, not wait on a round trip
-    // to reflect where the card was dropped.
+    mutationFn: (vars: { ticketId: string; status: TicketStatus }) =>
+      updateTicketStatus({ data: { workspaceId, ...vars } }),
     onMutate: async (vars) => {
       await queryClient.cancelQueries({ queryKey })
-      const previous = queryClient.getQueryData<typeof data>(queryKey)
-      queryClient.setQueryData<typeof data>(queryKey, (old) =>
+      const previous = queryClient.getQueryData<BoardData>(queryKey)
+      queryClient.setQueryData<BoardData>(queryKey, (old) =>
         old
           ? {
               ...old,
-              deals: old.deals.map((d) =>
-                d.id === vars.dealId
-                  ? { ...d, stageId: vars.stageId, position: vars.position }
-                  : d
+              tickets: old.tickets.map((t) =>
+                t.id === vars.ticketId ? { ...t, status: vars.status } : t
               ),
             }
           : old
@@ -106,137 +97,196 @@ export function PipelineBoard({ workspaceId }: { workspaceId: string }) {
       return { previous }
     },
     onError: (_err, _vars, context) => {
-      if (context?.previous)
-        queryClient.setQueryData(queryKey, context.previous)
-      toast.error("Couldn't move the deal. Please try again.")
+      if (context?.previous) queryClient.setQueryData(queryKey, context.previous)
+      toast.error("Couldn't move the ticket. Please try again.")
     },
-    onSettled: () => queryClient.invalidateQueries({ queryKey }),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: pipelineBoardKey(workspaceId) })
+      queryClient.invalidateQueries({ queryKey: ticketCountsKey(workspaceId) })
+    },
+  })
+
+  const createMutation = useMutation({
+    mutationFn: () =>
+      createManualTicket({
+        data: {
+          workspaceId,
+          customerName: newName.trim() || null,
+          customerPhone: newPhone.trim() || null,
+          summary: newSummary.trim() || null,
+        },
+      }),
+    onSuccess: (result) => {
+      if (!result.ok) {
+        toast.error("Couldn't raise a support ticket. Please try again.")
+        return
+      }
+      setSheetOpen(false)
+      setNewName("")
+      setNewPhone("")
+      setNewSummary("")
+      queryClient.invalidateQueries({ queryKey: pipelineBoardKey(workspaceId) })
+      queryClient.invalidateQueries({ queryKey: ticketCountsKey(workspaceId) })
+      toast.success(`Ticket ${result.ticket.ticketNumber ?? "raised"} added to Issue`)
+    },
   })
 
   function handleDragStart(event: DragStartEvent) {
-    const deal = event.active.data.current?.deal as Deal | undefined
-    if (deal) setActiveDeal(deal)
+    const ticket = event.active.data.current?.ticket as TicketCardData | undefined
+    if (ticket) setActiveTicket(ticket)
   }
 
   function handleDragEnd(event: DragEndEvent) {
-    setActiveDeal(null)
-    const dealId = event.active.id as string
-    const stageId = event.over?.id as string | undefined
-    if (!stageId) return
-
-    const deal = data?.deals.find((d) => d.id === dealId)
-    if (!deal || deal.stageId === stageId) return // dropped back in place
-
-    moveMutation.mutate({ dealId, stageId, position: Date.now() })
+    setActiveTicket(null)
+    const ticketId = event.active.id as string
+    const status = event.over?.id
+    if (!isTicketStatus(status)) return
+    const ticket = data?.tickets.find((t) => t.id === ticketId)
+    if (!ticket || ticket.status === status) return
+    moveMutation.mutate({ ticketId, status })
   }
 
-  function handleMoveToStage(deal: Deal, stageId: string) {
-    moveMutation.mutate({ dealId: deal.id, stageId, position: Date.now() })
+  async function loadMoreForColumn(status: TicketStatus) {
+    const column = data?.columns.find((c) => c.status === status)
+    if (!column?.nextCursor || loadingStatus) return
+    setLoadingStatus(status)
+    try {
+      const page = await getStageTickets({
+        data: { workspaceId, status, cursor: column.nextCursor, query: q },
+      })
+      queryClient.setQueryData<BoardData>(queryKey, (old) =>
+        old
+          ? {
+              ...old,
+              columns: old.columns.map((c) =>
+                c.status === status
+                  ? { ...c, nextCursor: page.nextCursor, hasMore: page.hasMore }
+                  : c
+              ),
+              tickets: [
+                ...old.tickets,
+                ...page.items.filter((t) => !old.tickets.some((x) => x.id === t.id)),
+              ],
+            }
+          : old
+      )
+    } catch {
+      toast.error("Couldn't load more tickets.")
+    } finally {
+      setLoadingStatus(null)
+    }
   }
 
   if (isLoading) {
     return (
       <div className="flex flex-1 flex-col gap-4 overflow-hidden">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-lg font-semibold">Pipeline</h2>
-            <p className="text-sm text-muted-foreground">
-              Drag deals between stages as they progress.
-            </p>
-          </div>
+        <div>
+          <h2 className="text-lg font-semibold">Support tickets</h2>
+          <p className="text-sm text-muted-foreground">
+            Escalations move from Issue to Progress to Completed.
+          </p>
         </div>
         <Panel className="flex flex-1 flex-col overflow-hidden p-3">
-          <PipelineBoardSkeleton />
+          <PipelineBoardSkeleton columns={3} />
         </Panel>
       </div>
     )
   }
 
-  const stages: Stage[] = data?.stages ?? []
-  const deals: Deal[] = data?.deals ?? []
-
-  // Columns show their first page; "Load more" appends the next page of
-  // that stage into the same cache entry (keeps drag-and-drop optimistic
-  // updates working on one list).
-  async function loadMoreForStage(stageId: string) {
-    const stage = data?.stages.find((st) => st.id === stageId)
-    if (!stage?.nextCursor || loadingStageId) return
-    setLoadingStageId(stageId)
-    try {
-      const page = await getStageDeals({
-        data: { workspaceId, stageId, cursor: stage.nextCursor },
-      })
-      queryClient.setQueryData<typeof data>(queryKey, (old) =>
-        old
-          ? {
-              ...old,
-              stages: old.stages.map((st) =>
-                st.id === stageId ? { ...st, nextCursor: page.nextCursor } : st
-              ),
-              deals: [
-                ...old.deals,
-                ...page.items.filter((d) => !old.deals.some((x) => x.id === d.id)),
-              ],
-            }
-          : old
-      )
-    } catch (err: any) {
-      toast.error(err?.message ?? "Couldn't load more deals.")
-    } finally {
-      setLoadingStageId(null)
-    }
+  const byStatus = new Map<TicketStatus, TicketCardData[]>()
+  for (const status of TICKET_COLUMNS.map((c) => c.status)) byStatus.set(status, [])
+  for (const ticket of data?.tickets ?? []) {
+    byStatus.get(ticket.status)?.push(ticket)
   }
+  const columns: TicketColumn[] = TICKET_COLUMNS.map((column) => {
+    const server = data?.columns.find((c) => c.status === column.status)
+    return {
+      ...column,
+      total: server?.total ?? 0,
+      hasMore: !!server?.hasMore,
+      nextCursor: server?.nextCursor ?? null,
+    }
+  })
 
   return (
     <div className="flex flex-1 flex-col gap-4 overflow-hidden">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">Pipeline</h2>
+          <h2 className="text-lg font-semibold">Support tickets</h2>
           <p className="text-sm text-muted-foreground">
-            Drag deals between stages as they progress.
+            Escalations move from Issue to Progress to Completed. AI replies are
+            paused while a ticket is active.
           </p>
         </div>
-        <CreateDealDialog
-          workspaceId={workspaceId}
-          stages={stages}
-          deal={editingDeal}
-          onCreate={(vars) => createMutation.mutateAsync(vars)}
-          onUpdate={(dealId, vars) =>
-            updateMutation.mutateAsync({ ...vars, dealId })
-          }
-          onCancelEdit={() => setEditingDeal(null)}
-        />
+        <div className="flex items-center gap-2">
+          <div className="relative">
+            <SearchIcon className="absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search tickets"
+              aria-label="Search support tickets"
+              className="h-9 w-56 pl-8"
+            />
+          </div>
+          <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
+            <SheetTrigger render={<Button variant="outline" />}>
+              <PlusIcon />
+              New ticket
+            </SheetTrigger>
+            <SheetContent side="right">
+              <SheetHeader>
+                <SheetTitle>Raise a support ticket</SheetTitle>
+                <SheetDescription>
+                  Adds a ticket to the Issue column. AI replies pause for this
+                  customer once the ticket is linked to a chat.
+                </SheetDescription>
+              </SheetHeader>
+              <div className="flex flex-col gap-4 px-6 py-4">
+                <div className="flex flex-col gap-2">
+                  <Label htmlFor="ticket-customer">Customer name</Label>
+                  <Input
+                    id="ticket-customer"
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    placeholder="Optional"
+                  />
+                </div>
+                <div className="flex flex-col gap-2">
+                  <Label htmlFor="ticket-phone">Phone number</Label>
+                  <Input
+                    id="ticket-phone"
+                    value={newPhone}
+                    onChange={(e) => setNewPhone(e.target.value)}
+                    placeholder="Optional"
+                  />
+                </div>
+                <div className="flex flex-col gap-2">
+                  <Label htmlFor="ticket-summary">Issue summary</Label>
+                  <Textarea
+                    id="ticket-summary"
+                    value={newSummary}
+                    onChange={(e) => setNewSummary(e.target.value)}
+                    placeholder="What does the customer need?"
+                    className="min-h-24"
+                  />
+                </div>
+              </div>
+              <SheetFooter>
+                <Button
+                  onClick={() => createMutation.mutate()}
+                  disabled={createMutation.isPending}
+                >
+                  {createMutation.isPending && (
+                    <Loader2Icon className="size-4 animate-spin" />
+                  )}
+                  Raise ticket
+                </Button>
+              </SheetFooter>
+            </SheetContent>
+          </Sheet>
+        </div>
       </div>
-
-      <AlertDialog
-        open={Boolean(deleteTarget)}
-        onOpenChange={(next) => {
-          if (!next) setDeleteTarget(null)
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete this deal?</AlertDialogTitle>
-            <AlertDialogDescription>
-              &ldquo;{deleteTarget?.title}&rdquo; will be permanently removed
-              from the pipeline. This can&rsquo;t be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                if (deleteTarget)
-                  deleteMutation.mutate(deleteTarget.id)
-                setDeleteTarget(null)
-              }}
-              disabled={deleteMutation.isPending}
-            >
-              Delete
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
 
       <Panel className="flex flex-1 flex-col overflow-hidden p-3">
         <DndContext
@@ -245,31 +295,23 @@ export function PipelineBoard({ workspaceId }: { workspaceId: string }) {
           onDragEnd={handleDragEnd}
         >
           <div className="flex flex-1 gap-3 overflow-x-auto pb-2">
-            {stages.map((stage) => (
+            {columns.map((column) => (
               <PipelineColumn
-                key={stage.id}
-                stage={stage}
-                stages={stages}
-                deals={deals.filter((d) => d.stageId === stage.id)}
-                hasMore={!!data?.stages.find((st) => st.id === stage.id)?.nextCursor}
-                loadingMore={loadingStageId === stage.id}
-                onLoadMore={() => loadMoreForStage(stage.id)}
-                onEdit={setEditingDeal}
-                onDelete={setDeleteTarget}
-                onMoveToStage={handleMoveToStage}
+                key={column.status}
+                column={column}
+                tickets={byStatus.get(column.status) ?? []}
+                showTotal={!q}
+                loadingMore={loadingStatus === column.status}
+                onLoadMore={() => loadMoreForColumn(column.status)}
+                onMove={(ticket, status) =>
+                  moveMutation.mutate({ ticketId: ticket.id, status })
+                }
               />
             ))}
           </div>
           <DragOverlay>
-            {activeDeal && (
-              <DealCard
-                deal={activeDeal}
-                dragging
-                stages={stages}
-                onEdit={() => {}}
-                onDelete={() => {}}
-                onMoveToStage={() => {}}
-              />
+            {activeTicket && (
+              <TicketCard ticket={activeTicket} dragging onMove={() => {}} />
             )}
           </DragOverlay>
         </DndContext>

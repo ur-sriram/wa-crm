@@ -11,7 +11,7 @@ import {
   or,
   sql,
 } from "@workspace/db"
-import { requirePermission } from "@/lib/auth"
+import { requireAnyPermission, requirePermission } from "@/lib/auth"
 import { toEpochSeconds } from "@/lib/dates"
 import { UserFacingError, withSafeErrors } from "@/lib/errors"
 import { callEngine } from "@/lib/wa-engine"
@@ -80,7 +80,7 @@ export const getKnowledgeEntriesFn = createServerFn()
   .validator((data: { workspaceId: string; category?: string; q?: string }) => data)
   .handler(
     withSafeErrors(async ({ data }) => {
-      await requirePermission(data.workspaceId, "view_commerce")
+      await requireAnyPermission(data.workspaceId, ["manage_settings", "view_commerce"])
       const db = getDb()
       const q = (data.q ?? "").trim()
       const pat = q ? `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null
@@ -122,7 +122,7 @@ export const upsertKnowledgeEntryFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => upsertSchema.parse(data))
   .handler(
     withSafeErrors(async ({ data }) => {
-      const { userId } = await requirePermission(data.workspaceId, "manage_automation")
+      const { userId } = await requirePermission(data.workspaceId, "manage_settings")
       const db = getDb()
       const now = new Date()
 
@@ -221,7 +221,7 @@ export const deleteKnowledgeEntryFn = createServerFn({ method: "POST" })
   .validator((data: { workspaceId: string; id: string }) => data)
   .handler(
     withSafeErrors(async ({ data }) => {
-      await requirePermission(data.workspaceId, "manage_automation")
+      await requirePermission(data.workspaceId, "manage_settings")
       const db = getDb()
       await db
         .delete(knowledgeEntries)
@@ -236,7 +236,7 @@ export const syncAllKnowledgeFn = createServerFn({ method: "POST" })
   .validator((data: { workspaceId: string }) => data)
   .handler(
     withSafeErrors(async ({ data }) => {
-      await requirePermission(data.workspaceId, "manage_automation")
+      await requirePermission(data.workspaceId, "manage_settings")
       const db = getDb()
       const entries = await db
         .select()

@@ -39,6 +39,9 @@ export interface CommerceSettingsDto {
   paymentGateway: "stripe" | "cashfree"
   stripeEnv: "test" | "live"
   cashfreeEnv: "sandbox" | "production"
+  delhiveryEnabled: boolean
+  delhiveryMode: "test" | "live"
+  delhiveryPickupLocation: string
   defaultWaSessionId: string
 }
 
@@ -95,6 +98,9 @@ export const getCommerceSettingsFn = createServerFn()
         paymentGateway: row?.paymentGateway ?? "stripe",
         stripeEnv: row?.stripeEnv ?? "test",
         cashfreeEnv: row?.cashfreeEnv ?? "sandbox",
+        delhiveryEnabled: row?.delhiveryEnabled ?? true,
+        delhiveryMode: row?.delhiveryMode ?? "test",
+        delhiveryPickupLocation: row?.delhiveryPickupLocation ?? "",
         defaultWaSessionId: row?.defaultWaSessionId ?? "",
       }
 
@@ -117,7 +123,10 @@ const updateSchema = z.object({
   deliveryFeeCents: z.number().int().min(0),
   freeDeliveryThresholdCents: z.number().int().min(0),
   freeDeliveryStates: z.array(z.string().trim().min(1)),
-  catalogueMediaKey: z.string().trim().max(400),
+  // Optional so a settings save that doesn't manage the catalogue PDF (the
+  // picker was removed from this panel) cannot accidentally clear the stored
+  // key that WhatsApp `get_catalogue` still sends.
+  catalogueMediaKey: z.string().trim().max(400).optional(),
   catalogueTextIntro: z.string().trim().max(1000),
   reservationTtlMinutes: z.number().int().min(5).max(1440),
   autoCancelAllowedStages: z.array(z.string()),
@@ -126,6 +135,9 @@ const updateSchema = z.object({
   paymentGateway: z.enum(["stripe", "cashfree"]).optional().default("stripe"),
   stripeEnv: z.enum(["test", "live"]).optional().default("test"),
   cashfreeEnv: z.enum(["sandbox", "production"]).optional().default("sandbox"),
+  delhiveryEnabled: z.boolean().optional().default(true),
+  delhiveryMode: z.enum(["test", "live"]).optional().default("test"),
+  delhiveryPickupLocation: z.string().trim().max(120).optional().default(""),
   defaultWaSessionId: z.string().trim(),
 })
 
@@ -136,6 +148,15 @@ export const updateCommerceSettingsFn = createServerFn({ method: "POST" })
       const { userId } = await requirePermission(data.workspaceId, "manage_commerce_settings")
       const db = getDb()
       const now = new Date()
+
+      // Never overwrite the catalogue PDF reference unless a caller explicitly
+      // supplies a new key. This keeps `get_catalogue` working after the
+      // Media Gallery picker was removed from Commerce settings.
+      const existing = await db
+        .select({ catalogueMediaKey: commerceSettings.catalogueMediaKey })
+        .from(commerceSettings)
+        .where(eq(commerceSettings.workspaceId, data.workspaceId))
+        .get()
 
       const values = {
         workspaceId: data.workspaceId,
@@ -152,7 +173,7 @@ export const updateCommerceSettingsFn = createServerFn({ method: "POST" })
         deliveryFeeCents: data.deliveryFeeCents,
         freeDeliveryThresholdCents: data.freeDeliveryThresholdCents,
         freeDeliveryStatesJson: data.freeDeliveryStates,
-        catalogueMediaKey: data.catalogueMediaKey || null,
+        catalogueMediaKey: data.catalogueMediaKey?.trim() || existing?.catalogueMediaKey || null,
         catalogueTextIntro: data.catalogueTextIntro || null,
         reservationTtlMinutes: data.reservationTtlMinutes,
         autoCancelAllowedStagesJson: data.autoCancelAllowedStages,
@@ -161,6 +182,9 @@ export const updateCommerceSettingsFn = createServerFn({ method: "POST" })
         paymentGateway: data.paymentGateway,
         stripeEnv: data.stripeEnv,
         cashfreeEnv: data.cashfreeEnv,
+        delhiveryEnabled: data.delhiveryEnabled,
+        delhiveryMode: data.delhiveryMode,
+        delhiveryPickupLocation: data.delhiveryPickupLocation.trim() || null,
         defaultWaSessionId: data.defaultWaSessionId || null,
         updatedAt: now,
       }
@@ -185,6 +209,8 @@ export const updateCommerceSettingsFn = createServerFn({ method: "POST" })
             paymentGateway: data.paymentGateway,
             stripeEnv: data.stripeEnv,
             upiEnabled: data.upiEnabled,
+            delhiveryEnabled: data.delhiveryEnabled,
+            delhiveryMode: data.delhiveryMode,
           }),
         }),
       ])

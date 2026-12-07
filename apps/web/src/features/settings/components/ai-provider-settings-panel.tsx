@@ -2,6 +2,7 @@ import { useEffect, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@workspace/ui/components/card"
 import { Input } from "@workspace/ui/components/input"
 import { Label } from "@workspace/ui/components/label"
 import {
@@ -11,8 +12,16 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@workspace/ui/components/select"
-import { Separator } from "@workspace/ui/components/separator"
-import { CheckCircle2Icon, CpuIcon, Loader2Icon, SaveIcon, ShieldAlertIcon, Trash2Icon, ZapIcon } from "lucide-react"
+import {
+  CheckCircle2Icon,
+  CpuIcon,
+  KeyRoundIcon,
+  Loader2Icon,
+  SaveIcon,
+  ShieldAlertIcon,
+  Trash2Icon,
+  ZapIcon,
+} from "lucide-react"
 import { toast } from "sonner"
 import {
   getAgentConfig,
@@ -49,11 +58,11 @@ const PROVIDER_META: Record<
       "@cf/meta/llama-3.2-3b-instruct",
       "@cf/meta/llama-3.1-8b-instruct-fast",
     ],
-    envHint: "Uses Worker AI binding directly (no API key required).",
+    envHint: "Uses the Worker AI binding directly (no API key required).",
   },
   gemini: {
     label: "Google Gemini",
-    description: "Google Gemini REST API with native function calling (Gemini 2.5 Flash / Pro).",
+    description: "Google Gemini REST API with native function calling.",
     defaultGenerator: "gemini-2.5-flash",
     defaultClassifier: "gemini-2.5-flash",
     generatorPresets: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
@@ -73,7 +82,7 @@ const PROVIDER_META: Record<
   },
   openrouter: {
     label: "OpenRouter",
-    description: "Unified OpenRouter gateway for Gemini, Claude, GPT, Llama, and Qwen models.",
+    description: "Unified gateway for Gemini, Claude, GPT, Llama and Qwen models.",
     defaultGenerator: "google/gemini-2.5-flash",
     defaultClassifier: "meta-llama/llama-3.2-3b-instruct",
     generatorPresets: [
@@ -88,7 +97,7 @@ const PROVIDER_META: Record<
   },
   custom_openai: {
     label: "Custom OpenAI-Compatible Gateway",
-    description: "Any OpenAI-compatible /chat/completions endpoint (Cloudflare AI Gateway Universal, Groq, vLLM).",
+    description: "Any OpenAI-compatible /chat/completions endpoint (AI Gateway Universal, Groq, vLLM).",
     defaultGenerator: "gpt-4o-mini",
     defaultClassifier: "gpt-4o-mini",
     generatorPresets: ["gpt-4o-mini", "llama-3.3-70b-versatile"],
@@ -170,29 +179,17 @@ export function AiProviderSettingsPanel({ workspaceId }: { workspaceId: string }
         },
       }),
     onSuccess: (res) => {
-      if (res.ok) {
-        toast.success(`Connected to ${PROVIDER_META[res.provider].label} (${res.model})`)
-      } else {
-        toast.error(`Provider returned empty reply (${res.model})`)
-      }
+      if (res.ok) toast.success(`Connected to ${PROVIDER_META[res.provider].label} (${res.model})`)
+      else toast.error(`Provider returned empty reply (${res.model})`)
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Provider test failed"),
   })
 
   if (query.isLoading) {
-    return (
-      <div className="flex items-center justify-center py-12 text-muted-foreground">
-        <Loader2Icon className="size-5 animate-spin" />
-      </div>
-    )
+    return <div className="flex items-center justify-center py-12 text-muted-foreground"><Loader2Icon className="size-5 animate-spin" /></div>
   }
-
   if (query.isError) {
-    return (
-      <div className="rounded-2xl border border-destructive/40 bg-destructive/5 p-6 text-sm text-destructive">
-        Failed to load AI provider settings.
-      </div>
-    )
+    return <div className="rounded-2xl border border-destructive/40 bg-destructive/5 p-6 text-sm text-destructive">Failed to load AI provider settings.</div>
   }
 
   const meta = PROVIDER_META[provider]
@@ -204,161 +201,45 @@ export function AiProviderSettingsPanel({ workspaceId }: { workspaceId: string }
         e.preventDefault()
         saveMutation.mutate(undefined)
       }}
-      className="flex flex-col gap-6 rounded-2xl border border-border bg-card p-6"
+      className="flex flex-col gap-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="flex items-center gap-2 text-lg font-semibold">
-            <CpuIcon className="size-5" /> AI Provider &amp; LLM Gateway
-          </h2>
-          <p className="text-sm text-muted-foreground">
-            Switch between Cloudflare Workers AI, Google Gemini, OpenAI, OpenRouter, or a custom
-            OpenAI-compatible gateway for the WhatsApp AI sales agent.
-          </p>
+          <h2 className="flex items-center gap-2 text-lg font-semibold"><CpuIcon className="size-5" /> AI Provider</h2>
+          <p className="text-sm text-muted-foreground">Choose the gateway and models that power your WhatsApp AI agent.</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            disabled={testMutation.isPending}
-            onClick={() => testMutation.mutate()}
-          >
-            {testMutation.isPending ? (
-              <Loader2Icon className="me-1.5 size-4 animate-spin" />
-            ) : (
-              <ZapIcon className="me-1.5 size-4" />
-            )}
+          <Button type="button" variant="outline" disabled={testMutation.isPending} onClick={() => testMutation.mutate()}>
+            {testMutation.isPending ? <Loader2Icon className="me-1.5 size-4 animate-spin" /> : <ZapIcon className="me-1.5 size-4" />}
             Test Connection
           </Button>
           <Button type="submit" disabled={saveMutation.isPending}>
-            {saveMutation.isPending ? (
-              <Loader2Icon className="me-1.5 size-4 animate-spin" />
-            ) : (
-              <SaveIcon className="me-1.5 size-4" />
-            )}
+            {saveMutation.isPending ? <Loader2Icon className="me-1.5 size-4 animate-spin" /> : <SaveIcon className="me-1.5 size-4" />}
             Save AI Provider
           </Button>
         </div>
       </div>
 
-      <Separator />
-
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <div className="flex flex-col gap-1.5 md:col-span-2">
-          <Label>LLM Provider / Gateway</Label>
-          <Select value={provider} onValueChange={(v) => handleProviderChange(v ?? "cloudflare")}>
-            <SelectTrigger>
-              <SelectValue>{meta.label}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              {(Object.keys(PROVIDER_META) as AgentProvider[]).map((key) => (
-                <SelectItem key={key} value={key}>
-                  {PROVIDER_META[key].label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <p className="text-xs text-muted-foreground">{meta.description}</p>
-        </div>
-
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="ai-generator-model">Generator Model (Chat + Tool Calling)</Label>
-          <Input
-            id="ai-generator-model"
-            list="ai-generator-presets"
-            value={generatorModel}
-            onChange={(e) => setGeneratorModel(e.target.value)}
-            placeholder={meta.defaultGenerator}
-            required
-          />
-          <datalist id="ai-generator-presets">
-            {meta.generatorPresets.map((m) => (
-              <option key={m} value={m} />
-            ))}
-          </datalist>
-          <div className="flex flex-wrap gap-1 pt-0.5">
-            {meta.generatorPresets.map((preset) => (
-              <button
-                key={preset}
-                type="button"
-                onClick={() => setGeneratorModel(preset)}
-                className="rounded-md border border-border bg-muted/40 px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-muted"
-              >
-                {preset}
-              </button>
-            ))}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-sm font-semibold">Gateway</CardTitle>
+          <CardDescription>The inference provider used for chat and tool calling.</CardDescription>
+        </CardHeader>
+        <CardContent className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div className="flex flex-col gap-1.5 md:col-span-2">
+            <Label>LLM Provider / Gateway</Label>
+            <Select value={provider} onValueChange={(v) => handleProviderChange(v ?? "cloudflare")}>
+              <SelectTrigger><SelectValue>{meta.label}</SelectValue></SelectTrigger>
+              <SelectContent>
+                {(Object.keys(PROVIDER_META) as AgentProvider[]).map((key) => (
+                  <SelectItem key={key} value={key}>{PROVIDER_META[key].label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">{meta.description}</p>
           </div>
-        </div>
-
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="ai-classifier-model">Intent Classifier Model</Label>
-          <Input
-            id="ai-classifier-model"
-            list="ai-classifier-presets"
-            value={classifierModel}
-            onChange={(e) => setClassifierModel(e.target.value)}
-            placeholder={meta.defaultClassifier}
-            required
-          />
-          <datalist id="ai-classifier-presets">
-            {meta.classifierPresets.map((m) => (
-              <option key={m} value={m} />
-            ))}
-          </datalist>
-          <div className="flex flex-wrap gap-1 pt-0.5">
-            {meta.classifierPresets.map((preset) => (
-              <button
-                key={preset}
-                type="button"
-                onClick={() => setClassifierModel(preset)}
-                className="rounded-md border border-border bg-muted/40 px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-muted"
-              >
-                {preset}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {provider !== "cloudflare" && (
-        <>
-          <Separator />
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <Label htmlFor="ai-api-key">API Key (Write-Only)</Label>
-                {cfg?.hasApiKey && (
-                  <Badge variant="secondary" className="font-mono text-[11px]">
-                    Saved: {cfg.apiKeyMask ?? "••••"}
-                  </Badge>
-                )}
-              </div>
-              <div className="flex gap-2">
-                <Input
-                  id="ai-api-key"
-                  type="password"
-                  autoComplete="off"
-                  value={apiKeyInput}
-                  onChange={(e) => setApiKeyInput(e.target.value)}
-                  placeholder={cfg?.hasApiKey ? "Enter new key to replace saved key…" : "Paste provider API key…"}
-                />
-                {cfg?.hasApiKey && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="icon"
-                    title="Clear saved API key"
-                    disabled={saveMutation.isPending}
-                    onClick={() => saveMutation.mutate({ clearApiKey: true })}
-                  >
-                    <Trash2Icon className="size-4" />
-                  </Button>
-                )}
-              </div>
-              <p className="text-xs text-muted-foreground">{meta.envHint}</p>
-            </div>
-
-            <div className="flex flex-col gap-1.5">
+          {provider !== "cloudflare" && (
+            <div className="flex flex-col gap-1.5 md:col-span-2">
               <Label htmlFor="ai-base-url">
                 Gateway / Base URL {provider === "custom_openai" ? "(Required)" : "(Optional Override)"}
               </Label>
@@ -366,24 +247,76 @@ export function AiProviderSettingsPanel({ workspaceId }: { workspaceId: string }
                 id="ai-base-url"
                 value={apiBaseUrl}
                 onChange={(e) => setApiBaseUrl(e.target.value)}
-                placeholder={meta.defaultBaseUrl ?? "https://api.groq.com/openai/v1"}
+                placeholder={meta.defaultBaseUrl ?? "https://api.example.com/v1"}
                 required={provider === "custom_openai"}
               />
               <p className="text-xs text-muted-foreground">
-                Leave blank for {meta.label}&rsquo;s official API endpoint, or paste a Cloudflare AI Gateway URL.
+                Leave blank to use {meta.label}&rsquo;s official API endpoint.
               </p>
             </div>
-          </div>
-        </>
+          )}
+        </CardContent>
+      </Card>
+
+      {provider !== "cloudflare" && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-sm font-semibold"><KeyRoundIcon className="size-4" /> API Key</CardTitle>
+            <CardDescription>Write-only — saved keys are never sent back to the browser.</CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label htmlFor="ai-api-key">Provider API key</Label>
+              {cfg?.hasApiKey && <Badge variant="secondary" className="font-mono text-[11px]">Saved: {cfg.apiKeyMask ?? "••••"}</Badge>}
+            </div>
+            <div className="flex gap-2">
+              <Input
+                id="ai-api-key"
+                type="password"
+                autoComplete="off"
+                value={apiKeyInput}
+                onChange={(e) => setApiKeyInput(e.target.value)}
+                placeholder={cfg?.hasApiKey ? "Enter a new key to replace the saved key…" : "Paste your API key…"}
+              />
+              {cfg?.hasApiKey && (
+                <Button type="button" variant="outline" size="icon" title="Clear saved API key" disabled={saveMutation.isPending} onClick={() => saveMutation.mutate({ clearApiKey: true })}>
+                  <Trash2Icon className="size-4" />
+                </Button>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground">{meta.envHint}</p>
+          </CardContent>
+        </Card>
       )}
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-sm font-semibold">Models</CardTitle>
+          <CardDescription>Pick a suggested model or type a custom model ID.</CardDescription>
+        </CardHeader>
+        <CardContent className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="ai-generator-model">Generator Model (Chat + Tool Calling)</Label>
+            <Input id="ai-generator-model" list="ai-generator-presets" value={generatorModel} onChange={(e) => setGeneratorModel(e.target.value)} placeholder={meta.defaultGenerator} required />
+            <datalist id="ai-generator-presets">
+              {meta.generatorPresets.map((m) => <option key={m} value={m} />)}
+            </datalist>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="ai-classifier-model">Intent Classifier Model</Label>
+            <Input id="ai-classifier-model" list="ai-classifier-presets" value={classifierModel} onChange={(e) => setClassifierModel(e.target.value)} placeholder={meta.defaultClassifier} required />
+            <datalist id="ai-classifier-presets">
+              {meta.classifierPresets.map((m) => <option key={m} value={m} />)}
+            </datalist>
+          </div>
+        </CardContent>
+      </Card>
 
       {testMutation.data && (
         <div className="flex items-start gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3 text-xs">
           <CheckCircle2Icon className="mt-0.5 size-4 shrink-0 text-emerald-600" />
           <div>
-            <span className="font-semibold">
-              {PROVIDER_META[testMutation.data.provider].label} ({testMutation.data.model}):
-            </span>{" "}
+            <span className="font-semibold">{PROVIDER_META[testMutation.data.provider].label} ({testMutation.data.model}):</span>{" "}
             {testMutation.data.reply}
           </div>
         </div>
@@ -391,10 +324,7 @@ export function AiProviderSettingsPanel({ workspaceId }: { workspaceId: string }
 
       <div className="flex items-start gap-2 rounded-xl border border-border bg-muted/30 p-3 text-xs text-muted-foreground">
         <ShieldAlertIcon className="mt-0.5 size-4 shrink-0" />
-        <div>
-          API keys saved here are stored server-side only and never sent back to browser clients.
-          Outbound gateway URLs are SSRF-validated before any request is dispatched.
-        </div>
+        <div>API keys are stored server-side only. Outbound gateway URLs are validated before any request is sent.</div>
       </div>
     </form>
   )

@@ -11,6 +11,11 @@ STRIPE_SECRET_KEY=
 STRIPE_WEBHOOK_SECRET=
 STRIPE_SUCCESS_URL=
 STRIPE_CANCEL_URL=
+# Public URL of this worker (used for Stripe Checkout /pay/success and /pay/cancel receipt redirects)
+WORKER_PUBLIC_URL=
+# Delhivery Express API credentials (Settings -> Commerce configures Test vs Live mode)
+DELHIVERY_API_TOKEN=
+DELHIVERY_PICKUP_LOCATION=
 # Optional external AI provider keys (can also be set per workspace in Settings -> AI Provider)
 GEMINI_API_KEY=
 OPENAI_API_KEY=

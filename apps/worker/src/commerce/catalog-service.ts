@@ -82,6 +82,9 @@ export interface ResolvedCommerceSettings {
   paymentGateway: "stripe" | "cashfree";
   stripeEnv: "test" | "live";
   cashfreeEnv: "sandbox" | "production";
+  delhiveryEnabled: boolean;
+  delhiveryMode: "test" | "live";
+  delhiveryPickupLocation: string | null;
   defaultWaSessionId: string | null;
 }
 
@@ -118,6 +121,9 @@ export async function getCommerceSettings(db: Db, workspaceId: string): Promise<
     paymentGateway: row?.paymentGateway ?? "stripe",
     stripeEnv: row?.stripeEnv ?? "test",
     cashfreeEnv: row?.cashfreeEnv ?? "sandbox",
+    delhiveryEnabled: row?.delhiveryEnabled ?? true,
+    delhiveryMode: row?.delhiveryMode ?? "test",
+    delhiveryPickupLocation: row?.delhiveryPickupLocation ?? null,
     defaultWaSessionId: row?.defaultWaSessionId ?? null,
   };
 }

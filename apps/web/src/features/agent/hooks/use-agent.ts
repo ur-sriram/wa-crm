@@ -309,7 +309,7 @@ export interface AgentEscalation {
   conversationId: string | null
   remoteJid: string | null
   reason: string
-  status: "pending" | "resolved"
+  status: "issue" | "progress" | "completed"
   createdAt: number | null
   resolvedAt: number | null
 }
@@ -317,12 +317,13 @@ export interface AgentEscalation {
 export const getAgentEscalations = createServerFn({ method: "POST" })
   .validator((data: { workspaceId: string }) => data)
   .handler(
-    withSafeErrors(async ({ data }) => {
+    withSafeErrors(async () => {
+      const workspaceId = await requireCurrentPermission("view_pipeline")
       const db = createDb(env.DB)
       const rows = await db
         .select()
         .from(agentEscalations)
-        .where(eq(agentEscalations.workspaceId, data.workspaceId))
+        .where(eq(agentEscalations.workspaceId, workspaceId))
         .orderBy(desc(agentEscalations.createdAt))
         .limit(50)
         .all()
@@ -343,10 +344,10 @@ export const resolveAgentEscalation = createServerFn({ method: "POST" })
   .handler(
     withSafeErrors(async ({ data }) => {
       const db = createDb(env.DB)
-      const workspaceId = await requireCurrentPermission("send_messages")
+      const workspaceId = await requireCurrentPermission("manage_tickets")
       await db
         .update(agentEscalations)
-        .set({ status: "resolved", resolvedAt: new Date() })
+        .set({ status: "completed", resolvedAt: new Date(), updatedAt: new Date() })
         .where(and(eq(agentEscalations.id, data.id), eq(agentEscalations.workspaceId, workspaceId)))
       return { ok: true }
     })

@@ -15,6 +15,7 @@ import {
 import { getSessions } from "@/features/integrations/hooks/use-sessions"
 import { getAutoReplyRules } from "@/features/settings/hooks/use-settings"
 import { getConversationsPage } from "@/features/inbox/hooks/use-conversations"
+import { canAccessRoute, ROUTE_PERMISSIONS } from "@/lib/rbac"
 
 interface Step {
   id: string
@@ -43,14 +44,25 @@ function writeDismissed(workspaceId: string, value: boolean) {
   }
 }
 
-export function SetupChecklist() {
+export function SetupChecklist({
+  role,
+  permissions = [],
+}: {
+  role?: string | null
+  permissions?: readonly string[]
+}) {
   const { workspaceId } = useRouteContext({ from: "/_app" })
   const [expanded, setExpanded] = useState(true)
   const [dismissed, setDismissed] = useState(() => readDismissed(workspaceId))
 
+  const canManageIntegrations = canAccessRoute(role, permissions, ROUTE_PERMISSIONS.integrations)
+  const canViewInbox = canAccessRoute(role, permissions, ROUTE_PERMISSIONS.inbox)
+  const canManageAutomation = canAccessRoute(role, permissions, ROUTE_PERMISSIONS.automation)
+
   const sessionsQuery = useQuery({
     queryKey: ["sessions", workspaceId],
     queryFn: () => getSessions({ data: { workspaceId } }),
+    enabled: !dismissed && canManageIntegrations,
     staleTime: 30_000,
   })
 
@@ -58,12 +70,14 @@ export function SetupChecklist() {
     queryKey: ["onboarding-conversations", workspaceId],
     queryFn: () =>
       getConversationsPage({ data: { workspaceId, limit: 1 } }),
+    enabled: !dismissed && canViewInbox,
     staleTime: 30_000,
   })
 
   const rulesQuery = useQuery({
     queryKey: ["auto-reply-rules", workspaceId],
     queryFn: () => getAutoReplyRules({ data: { workspaceId } }),
+    enabled: !dismissed && canManageAutomation,
     staleTime: 30_000,
   })
 
@@ -73,30 +87,42 @@ export function SetupChecklist() {
   const hasAutoReplies = (rulesQuery.data?.length ?? 0) > 0
 
   const steps: Step[] = [
-    {
-      id: "integration",
-      title: "Connect a WhatsApp number",
-      description: "Link your business number to start sending and receiving.",
-      icon: SmartphoneIcon,
-      href: "/integrations",
-      done: hasIntegrations,
-    },
-    {
-      id: "conversation",
-      title: "Receive your first message",
-      description: "Send yourself a test message to see it appear in the inbox.",
-      icon: MessageSquareIcon,
-      href: "/inbox",
-      done: hasConversations,
-    },
-    {
-      id: "auto-reply",
-      title: "Set up auto-replies",
-      description: "Reply to keywords automatically — no coding needed.",
-      icon: SparklesIcon,
-      href: "/automation",
-      done: hasAutoReplies,
-    },
+    ...(canManageIntegrations
+      ? [
+          {
+            id: "integration",
+            title: "Connect a WhatsApp number",
+            description: "Link your business number to start sending and receiving.",
+            icon: SmartphoneIcon,
+            href: "/integrations",
+            done: hasIntegrations,
+          },
+        ]
+      : []),
+    ...(canViewInbox
+      ? [
+          {
+            id: "conversation",
+            title: "Receive your first message",
+            description: "Send yourself a test message to see it appear in the inbox.",
+            icon: MessageSquareIcon,
+            href: "/inbox",
+            done: hasConversations,
+          },
+        ]
+      : []),
+    ...(canManageAutomation
+      ? [
+          {
+            id: "auto-reply",
+            title: "Set up auto-replies",
+            description: "Reply to keywords automatically — no coding needed.",
+            icon: SparklesIcon,
+            href: "/automation",
+            done: hasAutoReplies,
+          },
+        ]
+      : []),
   ]
 
   const completedCount = steps.filter((s) => s.done).length
@@ -115,8 +141,8 @@ export function SetupChecklist() {
     }
   }, [allDone, dismissed])
 
-  // Don't render at all if dismissed
-  if (dismissed) return null
+  // Don't render at all if dismissed or user has no onboarding admin permissions
+  if (dismissed || steps.length === 0) return null
 
   const loading =
     sessionsQuery.isLoading ||
@@ -129,7 +155,7 @@ export function SetupChecklist() {
       <div className="flex items-center justify-between border-b border-border px-4 py-3">
         <div className="min-w-0 flex-1">
           <h3 className="text-sm font-semibold text-foreground">
-            Get started with Replyloom
+            Get started with WhatsApp CRM
           </h3>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {loading

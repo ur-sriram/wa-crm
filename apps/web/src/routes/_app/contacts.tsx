@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import { createFileRoute, useNavigate, useRouteContext } from "@tanstack/react-router"
+import { requireRoutePermission, ROUTE_PERMISSIONS } from "@/lib/rbac"
 import { useInfiniteQuery } from "@tanstack/react-query"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@workspace/ui/components/tabs"
 import { ContactsTable } from "@/features/contacts/components/contacts-table"
@@ -17,6 +18,7 @@ type ContactsTab = (typeof TABS)[number]
 
 export const Route = createFileRoute("/_app/contacts")({
   staticData: { title: "Contacts" },
+  beforeLoad: requireRoutePermission(ROUTE_PERMISSIONS.contacts),
   validateSearch: (search: Record<string, unknown>): { tab?: ContactsTab } => {
     const tab = search.tab
     return typeof tab === "string" && (TABS as readonly string[]).includes(tab) && tab !== "contacts"

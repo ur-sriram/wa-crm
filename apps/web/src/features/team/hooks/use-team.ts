@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start"
 import { env } from "cloudflare:workers"
+import { hashPassword } from "better-auth/crypto"
 import {
   createDb,
   eq,
@@ -9,6 +10,7 @@ import {
   roles,
   member,
   user,
+  account,
   invitation,
   organization,
   teams,
@@ -17,10 +19,8 @@ import {
 } from "@workspace/db"
 import { inviteMemberInput, createRoleInput, updateRoleInput, updateMemberRoleInput } from "@/lib/server-schemas"
 import { UserFacingError, withSafeErrors } from "@/lib/errors"
-import { escapeHtml } from "@/lib/html"
-import { sendEmail } from "@/lib/resend"
 import { toEpochSeconds } from "@/lib/dates"
-import { requirePermission, requireWorkspaceAccess } from "@/lib/auth"
+import { requireAnyPermission, requirePermission } from "@/lib/auth"
 import { getSessionCached } from "@/lib/session-cache"
 
 function getDb() {
@@ -81,7 +81,13 @@ async function assertCanManageMember(workspaceId: string, callerRole: string, me
 export const getTeams = createServerFn()
   .validator((data: { workspaceId: string }) => data)
   .handler(withSafeErrors(async ({ data }) => {
-    await requireWorkspaceAccess(data.workspaceId)
+    await requireAnyPermission(data.workspaceId, [
+      "manage_members",
+      "assign_conversations",
+      "view_pipeline",
+      "manage_tickets",
+      "view_inbox",
+    ])
     const db = getDb()
     // Two queries total (was 1 + one per team).
     const rows = await db.select().from(teams).where(eq(teams.workspaceId, data.workspaceId)).all()
@@ -155,7 +161,7 @@ export const getRoles = createServerFn()
   .validator((data: { workspaceId: string }) => data)
   .handler(
     withSafeErrors(async ({ data }) => {
-      await requireWorkspaceAccess(data.workspaceId)
+      await requireAnyPermission(data.workspaceId, ["manage_members", "manage_roles"])
       const db = getDb()
       return db
         .select()
@@ -259,7 +265,13 @@ export const getMembers = createServerFn()
   .validator((data: { workspaceId: string }) => data)
   .handler(
     withSafeErrors(async ({ data }) => {
-      await requireWorkspaceAccess(data.workspaceId)
+      await requireAnyPermission(data.workspaceId, [
+        "manage_members",
+        "assign_conversations",
+        "view_pipeline",
+        "manage_tickets",
+        "view_inbox",
+      ])
       const db = getDb()
       return db
         .select({
@@ -314,8 +326,6 @@ export const removeMember = createServerFn({ method: "POST" })
 // shape (see packages/db/src/schema/auth.ts) — we just read and write it
 // directly instead, and send the email ourselves via Resend.
 
-const INVITE_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000
-
 export const getInvitations = createServerFn()
   .validator((data: { workspaceId: string }) => data)
   .handler(
@@ -345,64 +355,125 @@ export const inviteMember = createServerFn({ method: "POST" })
   .validator(inviteMemberInput)
   .handler(
     withSafeErrors(async ({ data }) => {
-      // Inviter identity + authority come from the session, never the body.
-      const { userId: inviterId, role: callerRole } = await requirePermission(data.workspaceId, "manage_members")
+      const { role: callerRole } = await requirePermission(data.workspaceId, "manage_members")
       await assertCanGrantRole(data.workspaceId, callerRole, data.role)
       const db = getDb()
-      const email = data.email
-
-      const alreadyMember = await db
-        .select({ userId: member.userId })
-        .from(member)
-        .innerJoin(user, eq(member.userId, user.id))
-        .where(
-          and(
-            eq(member.organizationId, data.workspaceId),
-            eq(user.email, email)
-          )
-        )
-        .get()
-      if (alreadyMember)
-        throw new Error("This person is already a member of the workspace.")
+      const email = data.email.trim().toLowerCase()
+      const now = new Date()
 
       const org = await db
-        .select()
+        .select({ id: organization.id })
         .from(organization)
         .where(eq(organization.id, data.workspaceId))
         .get()
       if (!org) throw new Error("Workspace not found.")
 
-      const invite = await db
-        .insert(invitation)
-        .values({
-          id: crypto.randomUUID(),
-          email,
-          inviterId,
-          organizationId: data.workspaceId,
-          role: data.role,
-          status: "pending",
-          createdAt: new Date(),
-          expiresAt: new Date(Date.now() + INVITE_EXPIRY_MS),
-        })
-        .returning()
+      const existingUser = await db
+        .select({ id: user.id, name: user.name })
+        .from(user)
+        .where(eq(user.email, email))
         .get()
 
-      const acceptUrl = `${env.BETTER_AUTH_URL}/accept-invite?id=${invite.id}`
-      await sendEmail({
-        to: email,
-        subject: `You've been invited to join ${org.name.replace(/[\r\n]+/g, " ")}`,
-        html: `
-        <div style="font-family:sans-serif;max-width:480px;margin:0 auto">
-          <h2>You're invited to ${escapeHtml(org.name)}</h2>
-          <p>You've been invited to join as <strong>${escapeHtml(data.role)}</strong>.</p>
-          <p><a href="${acceptUrl}" style="display:inline-block;background:#16a34a;color:#fff;padding:10px 20px;border-radius:8px;text-decoration:none">Accept invitation</a></p>
-          <p style="color:#666;font-size:13px">This invite expires in 7 days. If the button doesn't work, copy this link: ${acceptUrl}</p>
-        </div>
-      `,
-      })
+      if (existingUser) {
+        const alreadyMember = await db
+          .select({ id: member.id })
+          .from(member)
+          .where(
+            and(
+              eq(member.organizationId, data.workspaceId),
+              eq(member.userId, existingUser.id)
+            )
+          )
+          .get()
+        if (alreadyMember) {
+          throw new UserFacingError("This person is already a member of the workspace.")
+        }
 
-      return invite
-    }, "Couldn't send the invitation. Please try again.")
+        // The user already exists (possibly in another workspace). Attach
+        // them to this workspace only: never call signUpEmail/setActive...
+        // (which would overwrite the admin's session cookie) and never
+        // insert or overwrite their credentials. The password supplied on
+        // the form is deliberately ignored in this path.
+        const memberId = crypto.randomUUID()
+
+        await db.batch([
+          db.insert(member).values({
+            id: memberId,
+            userId: existingUser.id,
+            organizationId: data.workspaceId,
+            role: data.role,
+            createdAt: now,
+          }),
+          db
+            .update(invitation)
+            .set({ status: "accepted" })
+            .where(
+              and(
+                eq(invitation.organizationId, data.workspaceId),
+                eq(invitation.email, email),
+                eq(invitation.status, "pending")
+              )
+            ),
+        ])
+        return {
+          memberId,
+          userId: existingUser.id,
+          email,
+          role: data.role,
+          createdNewUser: false,
+        }
+      }
+
+      const userId = crypto.randomUUID()
+      const memberId = crypto.randomUUID()
+      const displayName = data.name?.trim() || email.split("@")[0] || "Team member"
+      const hashedPassword = await hashPassword(data.password)
+
+      await db.batch([
+        db.insert(user).values({
+          id: userId,
+          name: displayName,
+          email,
+          emailVerified: true,
+          createdAt: now,
+          updatedAt: now,
+        }),
+        db.insert(account).values({
+          id: crypto.randomUUID(),
+          userId,
+          accountId: userId,
+          providerId: "credential",
+          password: hashedPassword,
+          createdAt: now,
+          updatedAt: now,
+        }),
+        db.insert(member).values({
+          id: memberId,
+          userId,
+          organizationId: data.workspaceId,
+          role: data.role,
+          createdAt: now,
+        }),
+        db
+          .update(invitation)
+          .set({ status: "accepted" })
+          .where(
+            and(
+              eq(invitation.organizationId, data.workspaceId),
+              eq(invitation.email, email),
+              eq(invitation.status, "pending")
+            )
+          ),
+      ])
+
+      return {
+        memberId,
+        userId,
+        email,
+        role: data.role,
+        createdNewUser: true,
+      }
+    }, "Couldn't add the team member. Please try again.")
   )
 
 export const cancelInvitation = createServerFn({ method: "POST" })

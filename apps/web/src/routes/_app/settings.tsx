@@ -1,8 +1,3 @@
-// `onError`'s `err` is typed `Error`, but createServerFn's RPC
-// boundary doesn't actually guarantee that shape survives the
-// round trip -- keep the `err?.message ?? fallback` defensive
-// reads below rather than trust the annotation blindly.
-/* eslint-disable @typescript-eslint/no-unnecessary-condition */
 import { createFileRoute, useRouteContext } from "@tanstack/react-router"
 import { useEffect, useState } from "react"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
@@ -13,21 +8,10 @@ import {
   TabsTrigger,
 } from "@workspace/ui/components/tabs"
 import { toast } from "sonner"
-import {
-  getWorkspaceSettings,
-  getWebhooks,
-  createWebhook,
-  toggleWebhook,
-  deleteWebhook,
-} from "@/features/settings/hooks/use-settings"
-import { WebhookList } from "@/features/settings/components/webhook-list"
+import { getWorkspaceSettings } from "@/features/settings/hooks/use-settings"
 import { CommerceSettingsPanel } from "@/features/settings/components/commerce-settings-panel"
 import { AiProviderSettingsPanel } from "@/features/settings/components/ai-provider-settings-panel"
-import {
-  CreateWebhookDialog
-  
-} from "@/features/settings/components/create-webhook-dialog"
-import type {CreateWebhookInput} from "@/features/settings/components/create-webhook-dialog";
+import { requireRoutePermission, ROUTE_PERMISSIONS } from "@/lib/rbac"
 import {
   getRoles,
   createRole,
@@ -51,20 +35,20 @@ import { InvitationsList } from "@/features/team/components/invitations-list"
 import { TeamsList } from "@/features/team/components/teams-list"
 import { Panel } from "@workspace/ui/components/panel"
 import {
-  TableSkeleton,
   AvatarListSkeleton,
   CardGridSkeleton,
 } from "@/components/skeletons"
 
-// Workspace-level settings only (name, team, webhooks). Personal settings
-// -- profile, notifications -- live at /account instead, reached from the
-// user menu, not from here: this page is about the workspace, not any one
+// Workspace-level settings only (name, team, commerce, AI provider). Personal
+// settings -- profile, notifications -- live at /account instead, reached from
+// the user menu, not from here: this page is about the workspace, not any one
 // person in it.
 export const Route = createFileRoute("/_app/settings")({
   staticData: { title: "Settings" },
-  validateSearch: (search: Record<string, unknown>): { tab?: "workspace" | "commerce" | "ai" | "team" | "webhooks" } => {
+  beforeLoad: requireRoutePermission(ROUTE_PERMISSIONS.settings),
+  validateSearch: (search: Record<string, unknown>): { tab?: "workspace" | "commerce" | "ai" | "team" } => {
     const tab = search.tab
-    return tab === "commerce" || tab === "ai" || tab === "team" || tab === "webhooks" ? { tab } : {}
+    return tab === "commerce" || tab === "ai" || tab === "team" ? { tab } : {}
   },
   component: SettingsPage,
 })
@@ -75,7 +59,7 @@ function SettingsPage() {
   })
   const queryClient = useQueryClient()
   const { tab: requestedTab } = Route.useSearch()
-  const [tab, setTab] = useState<"workspace" | "commerce" | "ai" | "team" | "webhooks">(requestedTab ?? "workspace")
+  const [tab, setTab] = useState<"workspace" | "commerce" | "ai" | "team">(requestedTab ?? "workspace")
   useEffect(() => {
     if (requestedTab) setTab(requestedTab)
   }, [requestedTab])
@@ -84,12 +68,6 @@ function SettingsPage() {
     queryKey: ["workspace-settings", workspaceId],
     queryFn: () => getWorkspaceSettings({ data: { workspaceId } }),
     staleTime: 60_000,
-  })
-
-  const webhooksQuery = useQuery({
-    queryKey: ["webhooks", workspaceId],
-    queryFn: () => getWebhooks({ data: { workspaceId } }),
-    staleTime: 15_000,
   })
 
   const membersQuery = useQuery({
@@ -181,11 +159,12 @@ function SettingsPage() {
   })
 
   const inviteMemberMutation = useMutation({
-    mutationFn: (vars: { email: string; role: string }) =>
+    mutationFn: (vars: { name?: string; email: string; password: string; role: string }) =>
       inviteMember({ data: { workspaceId, inviterId: user.id, ...vars } }),
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["members", workspaceId] })
       queryClient.invalidateQueries({ queryKey: ["invitations", workspaceId] })
-      toast.success("Invitation sent")
+      toast.success("Team member created")
     },
     onError: (err: any) =>
       toast.error(err?.message ?? "Couldn't send the invitation."),
@@ -202,46 +181,6 @@ function SettingsPage() {
       toast.error(err?.message ?? "Couldn't cancel the invitation."),
   })
 
-  const createWebhookMutation = useMutation({
-    mutationFn: (data: CreateWebhookInput) =>
-      createWebhook({ data: { workspaceId, ...data } }),
-    onSuccess: (webhook) => {
-      queryClient.invalidateQueries({ queryKey: ["webhooks", workspaceId] })
-      toast.success("Webhook created", {
-        description: `Signing secret (shown once): ${webhook.secret}`,
-        duration: 15000,
-        action: {
-          label: "Copy",
-          onClick: () => {
-            navigator.clipboard.writeText(webhook.secret)
-            toast.success("Signing secret copied")
-          },
-        },
-      })
-    },
-    onError: (err: Error) =>
-      toast.error(err?.message ?? "Couldn't create the webhook."),
-  })
-
-  const toggleWebhookMutation = useMutation({
-    mutationFn: (vars: { id: string; enabled: boolean }) =>
-      toggleWebhook({ data: vars }),
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: ["webhooks", workspaceId] }),
-    onError: (err: Error) =>
-      toast.error(err?.message ?? "Couldn't update the webhook."),
-  })
-
-  const deleteWebhookMutation = useMutation({
-    mutationFn: (id: string) => deleteWebhook({ data: { id } }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["webhooks", workspaceId] })
-      toast.success("Webhook deleted")
-    },
-    onError: (err: Error) =>
-      toast.error(err?.message ?? "Couldn't delete the webhook."),
-  })
-
   return (
     <div className="flex flex-1 flex-col gap-4">
       <Tabs value={tab} onValueChange={(value) => setTab(value ?? "workspace")}>
@@ -250,7 +189,6 @@ function SettingsPage() {
           <TabsTrigger value="commerce">Commerce &amp; Stripe</TabsTrigger>
           <TabsTrigger value="ai">AI Provider</TabsTrigger>
           <TabsTrigger value="team">Team</TabsTrigger>
-          <TabsTrigger value="webhooks">Webhooks</TabsTrigger>
         </TabsList>
 
         <TabsContent value="workspace" className="flex flex-col gap-4">
@@ -289,9 +227,7 @@ function SettingsPage() {
             </div>
             <InviteMemberDialog
               roles={rolesQuery.data ?? []}
-              onInvite={(email, role) =>
-                inviteMemberMutation.mutateAsync({ email, role })
-              }
+              onInvite={(data) => inviteMemberMutation.mutateAsync(data)}
             />
           </div>
 
@@ -359,33 +295,6 @@ function SettingsPage() {
           </div>
         </TabsContent>
 
-        <TabsContent value="webhooks" className="flex flex-col gap-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-lg font-semibold">Webhooks</h2>
-              <p className="text-sm text-muted-foreground">
-                Get signed HTTP callbacks for message events.
-              </p>
-            </div>
-            <CreateWebhookDialog
-              onCreate={(data) => createWebhookMutation.mutateAsync(data)}
-            />
-          </div>
-          <Panel>
-            {webhooksQuery.isLoading ? (
-              <TableSkeleton rows={4} columns={4} />
-            ) : (
-              <WebhookList
-                webhooks={webhooksQuery.data ?? []}
-                onToggle={(id, enabled) =>
-                  toggleWebhookMutation.mutate({ id, enabled })
-                }
-                onDelete={(id) => deleteWebhookMutation.mutate(id)}
-              />
-            )}
-          </Panel>
-        </TabsContent>
-
         <TabsContent value="commerce" className="flex flex-col gap-4">
           <CommerceSettingsPanel workspaceId={workspaceId} />
         </TabsContent>
@@ -397,5 +306,3 @@ function SettingsPage() {
     </div>
   )
 }
-
-/* eslint-enable @typescript-eslint/no-unnecessary-condition */

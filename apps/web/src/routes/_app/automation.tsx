@@ -26,22 +26,6 @@ import {
 } from "@/features/settings/components/create-auto-reply-dialog"
 import type {CreateAutoReplyInput} from "@/features/settings/components/create-auto-reply-dialog";
 import {
-  getTemplatesPage,
-  createTemplate,
-  updateTemplate,
-  deleteTemplate,
-} from "@/features/templates/hooks/use-templates"
-import {
-  TemplateList
-  
-} from "@/features/templates/components/template-list"
-import type {TemplateRow} from "@/features/templates/components/template-list";
-import {
-  CreateTemplateDialog
-  
-} from "@/features/templates/components/create-template-dialog"
-import type {CreateTemplateInput} from "@/features/templates/components/create-template-dialog";
-import {
   getMediaAssetsPage,
   createMediaAsset,
   deleteMediaAsset,
@@ -54,21 +38,15 @@ import type {AutomationView} from "@/components/automation-nav";
 import { TableSkeleton, CardGridSkeleton } from "@/components/skeletons"
 import { LoadMoreButton } from "@/components/load-more-button"
 import { shownOf, totalOf } from "@/lib/format-count"
+import { requireRoutePermission, ROUTE_PERMISSIONS } from "@/lib/rbac"
 
 export const Route = createFileRoute("/_app/automation")({
   staticData: { title: "Automation" },
+  beforeLoad: requireRoutePermission(ROUTE_PERMISSIONS.automation),
   validateSearch: (
     search: Record<string, unknown>
-  ): {
-    view?: "agent"
-    tab?: "setup" | "knowledge" | "tools" | "escalations"
-  } => ({
+  ): { view?: "agent" } => ({
     ...(search.view === "agent" ? { view: "agent" as const } : {}),
-    ...(search.tab === "knowledge" ||
-    search.tab === "tools" ||
-    search.tab === "escalations"
-      ? { tab: search.tab }
-      : {}),
   }),
   component: AutomationPage,
 })
@@ -79,13 +57,13 @@ function AutomationPage() {
   const requested = Route.useSearch()
   const [view, setView] = useState<AutomationView>(
     requested.view === "agent"
-      ? { kind: "agent", tab: requested.tab ?? "setup" }
+      ? { kind: "agent", tab: "setup" }
       : { kind: "gallery" }
   )
   useEffect(() => {
     if (requested.view === "agent")
-      setView({ kind: "agent", tab: requested.tab ?? "setup" })
-  }, [requested.view, requested.tab])
+      setView({ kind: "agent", tab: "setup" })
+  }, [requested.view])
 
   // ── Media gallery ──
   const assetsQuery = useInfiniteQuery({
@@ -177,55 +155,7 @@ function AutomationPage() {
   })
 
   const [editingRule, setEditingRule] = useState<AutoReplyRule | null>(null)
-  const [editingTemplate, setEditingTemplate] = useState<TemplateRow | null>(
-    null
-  )
 
-  // ── Templates (one shared list — every template is available in both the
-  // composer picker and the broadcast dialog) ──
-  const templatesQuery = useInfiniteQuery({
-    queryKey: ["templates", workspaceId, "paged"],
-    queryFn: ({ pageParam }) =>
-      getTemplatesPage({ data: { workspaceId, cursor: pageParam } }),
-    initialPageParam: null as string | null,
-    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
-    staleTime: 15_000,
-  })
-
-  const createTemplateMutation = useMutation({
-    mutationFn: (data: CreateTemplateInput) =>
-      createTemplate({ data: { workspaceId, ...data } }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["templates", workspaceId] })
-      toast.success("Template created")
-    },
-    onError: (err: any) =>
-      toast.error(err?.message ?? "Couldn't create the template."),
-  })
-
-  const updateTemplateMutation = useMutation({
-    mutationFn: (vars: { id: string } & CreateTemplateInput) =>
-      updateTemplate({ data: vars }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["templates", workspaceId] })
-      toast.success("Template updated")
-    },
-    onError: (err: any) =>
-      toast.error(err?.message ?? "Couldn't update the template."),
-  })
-
-  const deleteTemplateMutation = useMutation({
-    mutationFn: (id: string) => deleteTemplate({ data: { id } }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["templates", workspaceId] })
-      toast.success("Template deleted")
-    },
-    onError: (err: any) =>
-      toast.error(err?.message ?? "Couldn't delete the template."),
-  })
-
-  const templates =
-    templatesQuery.data?.pages.flatMap((page) => page.items) ?? []
   const assets = assetsQuery.data?.pages.flatMap((page) => page.items) ?? []
 
   return (
@@ -233,9 +163,8 @@ function AutomationPage() {
       <div>
         <h1 className="text-lg font-semibold">Automation</h1>
         <p className="text-sm text-muted-foreground">
-          The building blocks that go into a conversation without being typed
-          fresh each time — reusable media and templates, keyword auto-replies,
-          and the AI agent.
+          Reusable media, keyword auto-replies, and the AI agent that powers
+          your WhatsApp conversations.
         </p>
       </div>
 
@@ -249,8 +178,8 @@ function AutomationPage() {
                 <div>
                   <h2 className="text-lg font-semibold">Media Gallery</h2>
                   <p className="text-sm text-muted-foreground">
-                    Upload once, reuse everywhere — templates and broadcasts can
-                    pick from here instead of re-uploading.
+                    Upload once and reuse your images, videos and documents
+                    across your WhatsApp conversations.
                   </p>
                 </div>
                 <UploadAssetButton onUploaded={handleUploaded} />
@@ -316,49 +245,6 @@ function AutomationPage() {
                     onEdit={setEditingRule}
                   />
                 )}
-              </Panel>
-            </>
-          )}
-
-          {view.kind === "templates" && (
-            <>
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-lg font-semibold">Templates</h2>
-                  <p className="text-sm text-muted-foreground">
-                    Reusable messages quick-inserted from the composer or used
-                    for broadcasts, with {"{{name}}"}-style variables filled in
-                    per recipient.
-                  </p>
-                </div>
-                <CreateTemplateDialog
-                  workspaceId={workspaceId}
-                  template={editingTemplate}
-                  onCreate={(data) => createTemplateMutation.mutateAsync(data)}
-                  onUpdate={(id, data) =>
-                    updateTemplateMutation.mutateAsync({ id, ...data })
-                  }
-                  onCancelEdit={() => setEditingTemplate(null)}
-                />
-              </div>
-              <Panel>
-                {templatesQuery.isLoading ? (
-                  <TableSkeleton rows={4} columns={6} />
-                ) : (
-                  <TemplateList
-                    templates={templates}
-                    onDelete={(id) => deleteTemplateMutation.mutate(id)}
-                    onEdit={setEditingTemplate}
-                  />
-                )}
-                <LoadMoreButton
-                  hasMore={!!templatesQuery.hasNextPage}
-                  loading={templatesQuery.isFetchingNextPage}
-                  onLoadMore={() => templatesQuery.fetchNextPage()}
-                  label="Load more templates"
-                  shown={shownOf(templatesQuery.data)}
-                  total={totalOf(templatesQuery.data)}
-                />
               </Panel>
             </>
           )}

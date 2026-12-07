@@ -9,12 +9,14 @@ import {
   roles,
   invitation,
   DEFAULT_ROLE_PRESETS,
-  hasPermission,
+  PERMISSIONS,
+  hasAnyPermission,
 } from "@workspace/db"
 import { env } from "cloudflare:workers"
 import { auth } from "./auth-server"
 import { UserFacingError, toSafeError } from "./errors"
 import { memoPerRequest } from "./request-cache"
+import { getDefaultHomeRoute } from "./rbac"
 import { getMembershipCached, getSessionCached } from "./session-cache"
 
 // Every new user gets a personal workspace ("organization" in Better
@@ -181,6 +183,30 @@ async function enforceAuthRateLimit(email: string) {
   }
 }
 
+async function resolveMemberRolePermissions(
+  workspaceId: string,
+  userId: string
+): Promise<{ role: string | null; permissions: string[] }> {
+  const membership = await getMembershipCached(userId, workspaceId)
+  if (!membership) return { role: null, permissions: [] }
+  if (membership.role.toLowerCase() === "owner") {
+    return { role: membership.role, permissions: PERMISSIONS.map((p) => p.key) }
+  }
+  const db = createDb(env.DB)
+  const customRole = await db
+    .select({ permissions: roles.permissions })
+    .from(roles)
+    .where(and(eq(roles.workspaceId, workspaceId), eq(roles.name, membership.role)))
+    .get()
+  if (customRole) {
+    return { role: membership.role, permissions: customRole.permissions }
+  }
+  const preset = DEFAULT_ROLE_PRESETS.find(
+    (p) => p.name.toLowerCase() === membership.role.toLowerCase()
+  )
+  return { role: membership.role, permissions: preset?.permissions ?? [] }
+}
+
 export const signup = createServerFn({ method: "POST" })
   .validator(
     (data: {
@@ -234,8 +260,14 @@ export const login = createServerFn({ method: "POST" })
       }
 
       const workspaceId = await getWorkspaceId(user.id)
+      const resolved = workspaceId
+        ? await resolveMemberRolePermissions(workspaceId, user.id)
+        : { role: null, permissions: [] }
+      const defaultRoute = workspaceId
+        ? getDefaultHomeRoute(resolved.role, resolved.permissions)
+        : "/create-workspace"
 
-      return { user: toAuthUser(user), workspaceId }
+      return { user: toAuthUser(user), workspaceId, defaultRoute }
     } catch (err) {
       throw toSafeError(err, "Couldn't sign you in. Please try again.")
     }
@@ -265,6 +297,9 @@ async function resolveCurrentUser() {
       result.user.id,
       result.session.activeOrganizationId
     )
+    const access = workspaceId
+      ? await resolveMemberRolePermissions(workspaceId, result.user.id)
+      : { role: null, permissions: [] }
     // A valid, authenticated session can still have no workspace membership
     // -- e.g. they were removed from their last workspace, or (as switching
     // local dev to `remote: true` D1 can surface) their membership row
@@ -273,7 +308,12 @@ async function resolveCurrentUser() {
     // not treat a null workspaceId here the same as a null session. The
     // route guard (_app.tsx) sends these users to /create-workspace instead
     // of silently generating one for them or bouncing them to /login.
-    return { user: toAuthUser(result.user), workspaceId }
+    return {
+      user: toAuthUser(result.user),
+      workspaceId,
+      role: access.role,
+      permissions: access.permissions,
+    }
   } catch (err) {
     // A DB hiccup here shouldn't surface as a scary error screen — treat it
     // like "not signed in" and let the route guard redirect to /login.
@@ -317,6 +357,14 @@ export async function requireWorkspaceAccess(workspaceId: string) {
 
 /** Checks both workspace membership and the persisted custom-role permission. */
 export async function requirePermission(workspaceId: string, permission: string) {
+  return requireAnyPermission(workspaceId, [permission])
+}
+
+/** Checks both workspace membership and that the member holds at least one listed permission. */
+export async function requireAnyPermission(
+  workspaceId: string,
+  allowedPermissions: readonly string[]
+) {
   const current = await getCurrentUser()
   // Authorization gate -- keep the full defensive chain here even where a
   // field is currently typed as always-present; a future change to
@@ -326,18 +374,12 @@ export async function requirePermission(workspaceId: string, permission: string)
   if (!current?.user?.id || !current.workspaceId || current.workspaceId !== workspaceId) {
     throw new Error("Unauthorized")
   }
-  const db = createDb(env.DB)
-  const membership = await getMembershipCached(current.user.id, workspaceId)
-  if (!membership) throw new Error("Unauthorized")
-  const customRole = await db
-    .select({ permissions: roles.permissions })
-    .from(roles)
-    .where(and(eq(roles.workspaceId, workspaceId), eq(roles.name, membership.role)))
-    .get()
-  if (!hasPermission(membership.role, permission, customRole?.permissions ?? [])) {
+  const { role, permissions } = await resolveMemberRolePermissions(workspaceId, current.user.id)
+  if (!role) throw new Error("Unauthorized")
+  if (!hasAnyPermission(role, allowedPermissions, permissions)) {
     throw new Error("You do not have permission to perform this action.")
   }
-  return { userId: current.user.id, role: membership.role }
+  return { userId: current.user.id, role }
 }
 
 /**
@@ -368,4 +410,9 @@ export type AuthUser = {
   email: string
   avatarUrl: string | null
 }
-export type AuthContext = { user: AuthUser; workspaceId: string }
+export type AuthContext = {
+  user: AuthUser
+  workspaceId: string
+  role: string | null
+  permissions: string[]
+}

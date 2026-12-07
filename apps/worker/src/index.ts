@@ -7,7 +7,11 @@ import {
 import type {BroadcastQueueMessage} from "./broadcast";
 import { storeLibraryMedia } from "./media";
 import { indexMessagesForSearch, semanticSearch } from "./search";
-import { handleStripeWebhookRequest, handleCommerceRoute } from "./commerce/router";
+import {
+  handleStripeWebhookRequest,
+  handleStripeCheckoutRedirectRequest,
+  handleCommerceRoute,
+} from "./commerce/router";
 import { pruneWebhookDeliveries } from "./automation";
 import { handleAgentMessage } from "./ai-agent/agent";
 import { loadAgentConfig, invalidateConfigCache, toPublicAgentConfig } from "./ai-agent/config";
@@ -112,6 +116,11 @@ export interface Env {
   STRIPE_WEBHOOK_SECRET?: string;
   STRIPE_SUCCESS_URL?: string;
   STRIPE_CANCEL_URL?: string;
+  WORKER_PUBLIC_URL?: string;
+  /** Optional Delhivery shipping API credentials (Staging / Live tracking). */
+  DELHIVERY_API_TOKEN?: string;
+  DELHIVERY_STAGING_API_TOKEN?: string;
+  DELHIVERY_PICKUP_LOCATION?: string;
   /** Optional external AI provider API keys (fallback when workspace key isn't set in D1). */
   GEMINI_API_KEY?: string;
   OPENAI_API_KEY?: string;
@@ -199,6 +208,11 @@ async function route(request: Request, env: Env): Promise<Response> {
   // ── Stripe signed webhook ingress (verified by Stripe-Signature HMAC-SHA256) ──
   if (request.method === "POST" && url.pathname === "/webhooks/stripe") {
     return handleStripeWebhookRequest(request, env);
+  }
+
+  // ── Branded Stripe Checkout return pages (server-side verified receipt, no external redirect) ──
+  if (request.method === "GET" && (url.pathname === "/pay/success" || url.pathname === "/pay/cancel")) {
+    return handleStripeCheckoutRedirectRequest(request, url, env);
   }
 
   // ── GET /session/:id/ws ── browser WebSocket upgrade ──

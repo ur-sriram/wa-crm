@@ -1,6 +1,9 @@
-import { sqliteTable, text, integer, real, index } from "drizzle-orm/sqlite-core";
+import { sqliteTable, text, integer, real, index, uniqueIndex } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
 import { workspaces } from "./tenancy";
+import { contacts } from "./contacts";
+import { conversations } from "./conversations";
+import { user } from "./auth";
 
 // Per-workspace AI agent settings. The agent is OFF by default — a
 // workspace is opted in by enabling this row (via PUT /agent/config from
@@ -99,22 +102,56 @@ export const agentWebhookTools = sqliteTable(
   ],
 );
 
-// Human-handoff log: the agent escalates when it has no grounded answer, is
-// asked something out of scope in a way it can't refuse, or the customer
-// asks for a human.
+// Support ticket & human-handoff queue: the agent (or a human operator) raises a
+// ticket when a request cannot be handled autonomously or needs escalation.
 export const agentEscalations = sqliteTable(
   "agent_escalations",
   {
     id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
     workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+    ticketNumber: text("ticket_number"),
     conversationId: text("conversation_id"),
+    contactId: text("contact_id").references(() => contacts.id, { onDelete: "set null" }),
     remoteJid: text("remote_jid"),
+    customerName: text("customer_name"),
+    customerPhone: text("customer_phone"),
     reason: text("reason").notNull(),
-    status: text("status", { enum: ["pending", "resolved"] }).notNull().default("pending"),
+    summary: text("summary"),
+    assignedTo: text("assigned_to").references(() => user.id, { onDelete: "set null" }),
+    status: text("status", { enum: ["issue", "progress", "completed"] }).notNull().default("issue"),
     createdAt: integer("created_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
+    updatedAt: integer("updated_at", { mode: "timestamp" }),
     resolvedAt: integer("resolved_at", { mode: "timestamp" }),
   },
   (t) => [
     index("agent_escalations_workspace_idx").on(t.workspaceId, t.status),
+    index("agent_escalations_board_idx").on(t.workspaceId, t.status, sql`created_at DESC`, sql`id DESC`),
+    index("agent_escalations_conv_idx").on(t.workspaceId, t.conversationId, t.status),
+  ],
+);
+
+// Persistent 3-layer conversation memory (adapted from waflare):
+//   1. Profile preferences (name, tone, delivery notes)
+//   2. Compacted rolling conversation summary (older turns folded past window)
+//   3. Episodic facts (keyword/recency scored & recalled per turn)
+export const agentMemories = sqliteTable(
+  "agent_memories",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+    conversationId: text("conversation_id").notNull().references(() => conversations.id, { onDelete: "cascade" }),
+    contactId: text("contact_id").references(() => contacts.id, { onDelete: "set null" }),
+    remoteJid: text("remote_jid"),
+    profileJson: text("profile_json").notNull().default("{}"),
+    rollingSummary: text("rolling_summary").notNull().default(""),
+    episodicFactsJson: text("episodic_facts_json").notNull().default("[]"),
+    compactedMessageCount: integer("compacted_message_count").notNull().default(0),
+    lastCompactedAt: integer("last_compacted_at", { mode: "timestamp" }),
+    createdAt: integer("created_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
+    updatedAt: integer("updated_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
+  },
+  (t) => [
+    uniqueIndex("agent_memories_workspace_conv_idx").on(t.workspaceId, t.conversationId),
+    index("agent_memories_contact_idx").on(t.workspaceId, t.contactId),
   ],
 );

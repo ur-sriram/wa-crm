@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { encryptBackupPayload, decryptBackupPayload } from "../../../../scripts/config.mjs";
+
+import { createRequire } from "node:module";
+
+// Vite's .mjs transform chokes on config.mjs's `#!/usr/bin/env node` shebang.
+// Load the real CLI module through Node instead of the test transform.
+const loadModule = createRequire(import.meta.url);
+const { encryptBackupPayload, decryptBackupPayload } = loadModule("../../../../scripts/config.mjs");
 
 describe("R2 backup AES-256-GCM encryption", () => {
   const passphrase = "correct-horse-battery-staple-2026";

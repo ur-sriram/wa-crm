@@ -3,6 +3,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 import { InboxLayout } from "@/features/inbox/components/inbox-layout"
 import {
+  getConversationById,
   getConversationCounts,
   getConversationsPage,
   getMessagesPage,
@@ -14,9 +15,11 @@ import {
 } from "@/features/inbox/lib/conversation-cache"
 import { useDebouncedValue } from "@/hooks/use-debounced-value"
 import { getSessions } from "@/features/integrations/hooks/use-sessions"
+import { requireRoutePermission, ROUTE_PERMISSIONS } from "@/lib/rbac"
 
 export const Route = createFileRoute("/_app/inbox")({
   staticData: { title: "Inbox" },
+  beforeLoad: requireRoutePermission(ROUTE_PERMISSIONS.inbox),
   // Lets Search deep-link straight into a conversation (?conversationId=...)
   // instead of just landing on the inbox and making the person hunt for it.
   validateSearch: (
@@ -66,8 +69,29 @@ function InboxPage() {
     queryFn: () => getConversationCounts({ data: { workspaceId } }),
     staleTime: 60_000,
   })
-  const conversations =
+  const loadedConversations =
     conversationsQuery.data?.pages.flatMap((page) => page.items) ?? []
+
+  // A ticket card can deep-link to a chat below page 1. Fetch that single row
+  // directly so the thread opens instead of "Select a conversation". No
+  // polling: this query only runs while the selected chat is missing from the
+  // loaded pages.
+  const needsDeepLinkFetch =
+    !!selectedConversationId &&
+    !loadedConversations.some((c) => c.id === selectedConversationId)
+  const deepLinkQuery = useQuery({
+    queryKey: ["conversation-by-id", workspaceId, selectedConversationId],
+    queryFn: () =>
+      getConversationById({
+        data: { workspaceId, conversationId: selectedConversationId! },
+      }),
+    enabled: needsDeepLinkFetch,
+    staleTime: 30_000,
+  })
+  const conversations =
+    needsDeepLinkFetch && deepLinkQuery.data
+      ? [...loadedConversations, deepLinkQuery.data]
+      : loadedConversations
 
   // Same cache key as Integrations / the onboarding checklist so this is
   // usually already warm. Drives the empty state: "Connect your first

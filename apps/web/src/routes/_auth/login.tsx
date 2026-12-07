@@ -35,8 +35,8 @@ function LoginPage() {
 
   async function onSubmit(data: LoginInput) {
     try {
-      await login({ data: { ...data, inviteId } })
-      navigate({ to: "/inbox" })
+      const res = await login({ data: { ...data, inviteId } })
+      navigate({ to: res.defaultRoute })
     } catch (err: any) {
       toast.error(err?.message ?? "Login failed")
     }
@@ -49,7 +49,7 @@ function LoginPage() {
           Welcome back
         </h1>
         <p className="text-sm text-muted-foreground">
-          Sign in to your Replyloom workspace
+          Sign in to your WhatsApp CRM workspace
         </p>
       </div>
 

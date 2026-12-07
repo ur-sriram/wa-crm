@@ -79,23 +79,33 @@ export async function sendWhatsappCommerceMessage(
   }
 
   const jid = formatWhatsappJid(params.phoneOrJid);
-  try {
-    const res = await env.WHATSAPP_SESSION.get(env.WHATSAPP_SESSION.idFromName(sessionId)).fetch(
-      "http://do/send-template",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Send-Kind": params.sendKind ?? "auto",
-        },
-        body: JSON.stringify({
-          to: jid,
-          text: params.text,
-          ...(params.mediaKey ? { mediaKey: params.mediaKey } : {}),
-        }),
+  const payload = JSON.stringify({
+    to: jid,
+    text: params.text,
+    ...(params.mediaKey ? { mediaKey: params.mediaKey } : {}),
+  });
+
+  const dispatchOnce = () =>
+    env.WHATSAPP_SESSION.get(env.WHATSAPP_SESSION.idFromName(sessionId)).fetch("http://do/send-template", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Send-Kind": params.sendKind ?? "auto",
       },
-    );
+      body: payload,
+    });
+
+  try {
+    let res = await dispatchOnce();
+    if (res.status === 429) {
+      const retrySec = Number.parseInt(res.headers.get("Retry-After") ?? "2", 10);
+      const waitMs = Math.min(3500, Math.max(500, (Number.isFinite(retrySec) ? retrySec : 2) * 1000));
+      await new Promise((r) => setTimeout(r, waitMs));
+      res = await dispatchOnce();
+    }
     if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      console.warn(`[whatsapp-notify] DO send-template failed (${res.status}): ${errText.slice(0, 160)}`);
       return { sent: false, sessionId, error: `DO send failed (${res.status})` };
     }
     return { sent: true, sessionId };
@@ -105,5 +115,88 @@ export async function sendWhatsappCommerceMessage(
       sessionId,
       error: err instanceof Error ? err.message : String(err),
     };
+  }
+}
+
+/** Payload mirrored by the web realtime layer (`ticket-update` event). */
+export interface TicketUpdateEvent {
+  ticketId: string;
+  conversationId: string;
+  status: "issue" | "progress" | "completed";
+  workspaceId: string;
+}
+
+/**
+ * Pushes a support-ticket change to every CRM browser attached to this
+ * workspace's WhatsAppSession DO. Same transport as commerce-update, so the
+ * Kanban board, Inbox dropdown and sidebar bubble all stay in sync.
+ */
+export async function emitWorkspaceTicketUpdate(
+  db: Db,
+  env: { WHATSAPP_SESSION?: DurableObjectNamespace },
+  workspaceId: string,
+  extra: TicketUpdateEvent & { waSessionId?: string | null },
+): Promise<void> {
+  try {
+    const sessionId = await resolveWorkspaceWaSessionId(
+      db,
+      workspaceId,
+      extra.waSessionId,
+      extra.conversationId,
+    );
+    if (!sessionId || !env.WHATSAPP_SESSION) return;
+    await env.WHATSAPP_SESSION.get(env.WHATSAPP_SESSION.idFromName(sessionId)).fetch(
+      "http://do/broadcast-event",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "ticket-update",
+          ticketId: extra.ticketId,
+          conversationId: extra.conversationId,
+          status: extra.status,
+          workspaceId: extra.workspaceId,
+        }),
+      },
+    );
+  } catch {
+    // Live WebSocket broadcast is best-effort; never fail a ticket mutation.
+  }
+}
+
+export async function emitWorkspaceCommerceUpdate(
+  db: Db,
+  env: { WHATSAPP_SESSION?: DurableObjectNamespace },
+  workspaceId: string,
+  extra?: {
+    orderId?: string;
+    action?: string;
+    waSessionId?: string | null;
+    conversationId?: string | null;
+  },
+): Promise<void> {
+  try {
+    const sessionId = await resolveWorkspaceWaSessionId(
+      db,
+      workspaceId,
+      extra?.waSessionId,
+      extra?.conversationId,
+    );
+    if (!sessionId || !env.WHATSAPP_SESSION) return;
+    await env.WHATSAPP_SESSION.get(env.WHATSAPP_SESSION.idFromName(sessionId)).fetch(
+      "http://do/broadcast-event",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "commerce-update",
+          workspaceId,
+          orderId: extra?.orderId,
+          action: extra?.action,
+        }),
+      },
+    );
+  } catch {
+    // Live WebSocket broadcast is best-effort and must never fail commerce mutations.
   }
 }

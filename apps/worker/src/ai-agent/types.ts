@@ -1,6 +1,22 @@
 // Type contract for the AI support agent. The agent only depends on the
 // bindings it actually touches (structural subset of the worker's Env), so
 // it never imports from ../index and there's no import cycle.
+/**
+ * Minimal structural slice of D1 used by the memory/ticket services. Keeping
+ * it narrow makes those services unit-testable with a tiny in-memory fake and
+ * lets them accept the real `D1Database` from the worker bindings unchanged.
+ */
+export interface D1LikeStatement {
+  bind: (...values: any[]) => D1LikeStatement;
+  all: <T = Record<string, unknown>>() => Promise<{ results: T[]; success?: boolean }>;
+  first: <T = Record<string, unknown>>(column?: string) => Promise<T | null>;
+  run: () => Promise<{ success?: boolean; results?: unknown[] }>;
+}
+
+export interface D1Like {
+  prepare: (query: string) => D1LikeStatement;
+}
+
 export interface AgentEnv {
   AI: Ai;
   DB: D1Database;
@@ -28,6 +44,11 @@ export interface AgentEnv {
   STRIPE_WEBHOOK_SECRET?: string;
   STRIPE_SUCCESS_URL?: string;
   STRIPE_CANCEL_URL?: string;
+  WORKER_PUBLIC_URL?: string;
+  DELHIVERY_API_TOKEN?: string;
+  DELHIVERY_STAGING_API_TOKEN?: string;
+  DELHIVERY_PICKUP_LOCATION?: string;
+  WHATSAPP_SESSION?: DurableObjectNamespace;
 }
 
 export type AgentProvider = "cloudflare" | "gemini" | "openai" | "openrouter" | "custom_openai";

@@ -4,6 +4,7 @@
 // reads below rather than trust the annotation blindly.
 /* eslint-disable @typescript-eslint/no-unnecessary-condition */
 import { createFileRoute, useRouteContext } from "@tanstack/react-router"
+import { requireRoutePermission, ROUTE_PERMISSIONS } from "@/lib/rbac"
 import { useState } from "react"
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { LoadMoreButton } from "@/components/load-more-button"
@@ -34,6 +35,7 @@ import { shownOf, totalOf } from "@/lib/format-count"
 
 export const Route = createFileRoute("/_app/broadcasts")({
   staticData: { title: "Broadcasts" },
+  beforeLoad: requireRoutePermission(ROUTE_PERMISSIONS.broadcasts),
   component: BroadcastsPage,
 })
 

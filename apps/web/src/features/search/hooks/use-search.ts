@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start"
 import { withSafeErrors } from "@/lib/errors"
 import { readEngineJson } from "@/lib/wa-engine"
-import { requireWorkspaceAccess } from "@/lib/auth"
+import { requirePermission } from "@/lib/auth"
 
 export interface SearchMatch {
   messageId: string
@@ -22,7 +22,7 @@ export const semanticSearch = createServerFn({ method: "POST" })
       // Each query costs an embedding + Vectorize call on the engine.
       if (data.query.length > 500) throw new Error("Search query is too long.")
 
-      await requireWorkspaceAccess(data.workspaceId)
+      await requirePermission(data.workspaceId, "view_inbox")
       const json = await readEngineJson<{
         ok: boolean
         matches?: SearchMatch[]

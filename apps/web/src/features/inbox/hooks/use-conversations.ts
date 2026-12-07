@@ -124,7 +124,7 @@ export const getConversationsPage = createServerFn()
   )
   .handler(
     withSafeErrors(async ({ data }) => {
-      await requireWorkspaceAccess(data.workspaceId)
+      await requirePermission(data.workspaceId, "view_inbox")
       const db = getDb()
       const filter: InboxFilter = data.filter ?? "all"
       const q = (data.q ?? "").trim().slice(0, 100)
@@ -188,7 +188,7 @@ export const getConversationCounts = createServerFn()
   .validator((data: { workspaceId: string }) => data)
   .handler(
     withSafeErrors(async ({ data }) => {
-      await requireWorkspaceAccess(data.workspaceId)
+      await requirePermission(data.workspaceId, "view_inbox")
       const db = getDb()
       const ws = data.workspaceId
       const c = await readCounts(db, [ws], [
@@ -224,7 +224,7 @@ export const getMessagesPage = createServerFn()
   )
   .handler(
     withSafeErrors(async ({ data }) => {
-      await requireWorkspaceAccess(data.workspaceId)
+      await requirePermission(data.workspaceId, "view_inbox")
       const db = getDb()
       const owned = await db
         .select({ id: conversations.id, waSessionId: conversations.waSessionId })
@@ -507,3 +507,51 @@ export const markConversationRead = createServerFn({ method: "POST" })
       return { ok: true }
     }, "Couldn't mark as read. Please try again.")
   )
+
+/**
+ * Deep-link fallback: a support ticket can point at a conversation that isn't
+ * on the inbox's first page. Fetch that single row with the same shape as the
+ * list so /inbox?conversationId=... can select and render it.
+ */
+export const getConversationById = createServerFn()
+  .validator((data: { workspaceId: string; conversationId: string }) => data)
+  .handler(
+    withSafeErrors(async ({ data }) => {
+      await requirePermission(data.workspaceId, "view_inbox")
+      const db = getDb()
+      const row = await db
+        .select(conversationRowSelect)
+        .from(conversations)
+        .leftJoin(
+          contacts,
+          and(
+            eq(conversations.contactId, contacts.id),
+            eq(contacts.workspaceId, data.workspaceId)
+          )
+        )
+        .leftJoin(
+          groups,
+          and(eq(conversations.groupId, groups.id), eq(groups.workspaceId, data.workspaceId))
+        )
+        .leftJoin(
+          waSessions,
+          and(
+            eq(waSessions.id, conversations.waSessionId),
+            eq(waSessions.workspaceId, data.workspaceId)
+          )
+        )
+        .leftJoin(user, eq(user.id, conversations.assignedTo))
+        .where(
+          and(
+            eq(conversations.workspaceId, data.workspaceId),
+            eq(conversations.id, data.conversationId)
+          )
+        )
+        .get()
+      return row ? normalizeConversationRow(row) : null
+    })
+  )
+
+/** Inbox header ticket read: shared with the pipeline board, single source of
+ *  truth for "does this chat have a ticket / what status is it?". */
+export { getConversationTicket } from "@/features/pipeline/hooks/use-pipeline"

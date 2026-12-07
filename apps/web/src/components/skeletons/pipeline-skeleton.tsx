@@ -1,12 +1,12 @@
 import { Skeleton } from "@workspace/ui/components/skeleton"
 
 /**
- * Kanban-board loading state — a handful of columns, each with a header
- * bar and a few card placeholders of varying height, mirroring
- * PipelineColumn/DealCard's real shape.
+ * Support-ticket Kanban loading state — the three fixed columns (Issue,
+ * Progress, Completed), each with a header bar and a few card placeholders,
+ * mirroring PipelineColumn/TicketCard's real shape.
  */
 export function PipelineBoardSkeleton({
-  columns = 4,
+  columns = 3,
   cardsPerColumn = 3,
 }: {
   columns?: number
@@ -22,9 +22,14 @@ export function PipelineBoardSkeleton({
           <div className="flex items-center gap-2 px-1 py-1.5">
             <Skeleton className="size-2 rounded-full" />
             <Skeleton className="h-3 w-20" />
+            <Skeleton className="h-3 w-5" />
           </div>
           {Array.from({ length: cardsPerColumn }).map((_, i) => (
-            <Skeleton key={i} className="h-16 w-full rounded-lg" />
+            <div key={i} className="flex flex-col gap-2 rounded-lg border p-3">
+              <Skeleton className="h-3 w-24" />
+              <Skeleton className="h-3 w-32" />
+              <Skeleton className="h-3 w-full" />
+            </div>
           ))}
         </div>
       ))}
