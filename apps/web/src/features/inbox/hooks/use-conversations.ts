@@ -124,7 +124,7 @@ export const getConversationsPage = createServerFn()
   )
   .handler(
     withSafeErrors(async ({ data }) => {
-      await requireWorkspaceAccess(data.workspaceId)
+      await requirePermission(data.workspaceId, "view_inbox")
       const db = getDb()
       const filter: InboxFilter = data.filter ?? "all"
       const q = (data.q ?? "").trim().slice(0, 100)
@@ -188,7 +188,7 @@ export const getConversationCounts = createServerFn()
   .validator((data: { workspaceId: string }) => data)
   .handler(
     withSafeErrors(async ({ data }) => {
-      await requireWorkspaceAccess(data.workspaceId)
+      await requirePermission(data.workspaceId, "view_inbox")
       const db = getDb()
       const ws = data.workspaceId
       const c = await readCounts(db, [ws], [
@@ -224,7 +224,7 @@ export const getMessagesPage = createServerFn()
   )
   .handler(
     withSafeErrors(async ({ data }) => {
-      await requireWorkspaceAccess(data.workspaceId)
+      await requirePermission(data.workspaceId, "view_inbox")
       const db = getDb()
       const owned = await db
         .select({ id: conversations.id, waSessionId: conversations.waSessionId })

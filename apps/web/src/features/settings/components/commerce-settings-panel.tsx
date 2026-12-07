@@ -67,6 +67,9 @@ export function CommerceSettingsPanel({ workspaceId }: { workspaceId: string }) 
   )
   const [upiEnabled, setUpiEnabled] = useState(true)
   const [stripeEnv, setStripeEnv] = useState<"test" | "live">("test")
+  const [delhiveryEnabled, setDelhiveryEnabled] = useState(true)
+  const [delhiveryMode, setDelhiveryMode] = useState<"test" | "live">("test")
+  const [delhiveryPickupLocation, setDelhiveryPickupLocation] = useState("")
   const [defaultWaSessionId, setDefaultWaSessionId] = useState("")
   const [pickerOpen, setPickerOpen] = useState(false)
 
@@ -95,6 +98,9 @@ export function CommerceSettingsPanel({ workspaceId }: { workspaceId: string }) 
     setShoppingMode(s.shoppingMode)
     setUpiEnabled(s.upiEnabled)
     setStripeEnv(s.stripeEnv)
+    setDelhiveryEnabled(s.delhiveryEnabled)
+    setDelhiveryMode(s.delhiveryMode)
+    setDelhiveryPickupLocation(s.delhiveryPickupLocation)
     setDefaultWaSessionId(s.defaultWaSessionId)
   }, [query.data])
 
@@ -131,6 +137,9 @@ export function CommerceSettingsPanel({ workspaceId }: { workspaceId: string }) 
           paymentGateway: "stripe",
           stripeEnv,
           cashfreeEnv: "sandbox",
+          delhiveryEnabled,
+          delhiveryMode,
+          delhiveryPickupLocation: delhiveryPickupLocation.trim(),
           defaultWaSessionId: defaultWaSessionId === "__none__" ? "" : defaultWaSessionId,
         },
       }),
@@ -517,6 +526,62 @@ export function CommerceSettingsPanel({ workspaceId }: { workspaceId: string }) 
             to <code>{`<worker-url>/webhooks/stripe`}</code> (listening for{" "}
             <code>checkout.session.completed</code>, <code>checkout.session.expired</code>, and{" "}
             <code>charge.refunded</code>).
+          </div>
+        </div>
+      </div>
+
+      <Separator />
+
+      {/* Delhivery Shipping & Tracking */}
+      <div className="flex flex-col gap-3">
+        <h3 className="text-sm font-semibold">Delhivery Shipping &amp; Tracking</h3>
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          <div className="flex flex-col gap-1.5">
+            <Label>Delhivery Environment</Label>
+            <Select
+              value={delhiveryMode}
+              onValueChange={(v) => setDelhiveryMode((v ?? "test"))}
+            >
+              <SelectTrigger>
+                <SelectValue>
+                  {delhiveryMode === "live"
+                    ? "Live (Production Delhivery API)"
+                    : "Test Mode (Staging / Simulator)"}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="test">Test Mode (Staging / Simulator)</SelectItem>
+                <SelectItem value="live">Live (Production Delhivery API)</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="cs-delhivery-wh">Pickup Warehouse Name</Label>
+            <Input
+              id="cs-delhivery-wh"
+              value={delhiveryPickupLocation}
+              onChange={(e) => setDelhiveryPickupLocation(e.target.value)}
+              placeholder="e.g. PLS Super Bazar"
+            />
+          </div>
+          <div className="flex items-end pb-2">
+            <label className="flex items-center gap-2 text-sm font-medium">
+              <Checkbox
+                checked={delhiveryEnabled}
+                onCheckedChange={(c) => setDelhiveryEnabled(!!c)}
+              />
+              Enable Delhivery AWB &amp; Tracking Generation
+            </label>
+          </div>
+        </div>
+        <div className="flex items-start gap-2 rounded-xl border border-border bg-muted/30 p-3 text-xs text-muted-foreground">
+          <ShieldAlertIcon className="mt-0.5 size-4 shrink-0" />
+          <div>
+            <code>DELHIVERY_API_TOKEN</code> is stored strictly in Cloudflare Worker secrets (or{" "}
+            <code>apps/worker/.dev.vars</code> locally). In <strong>Test Mode</strong>, pincode
+            serviceability and waybill lookups validate safely without dispatching real physical
+            pickups unless <code>DELHIVERY_STAGING_API_TOKEN</code> or <strong>Live</strong> mode
+            is selected.
           </div>
         </div>
       </div>

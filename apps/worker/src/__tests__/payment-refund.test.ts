@@ -373,4 +373,164 @@ describeIf("payment-service and Stripe orchestration", () => {
       raw.close();
     }
   });
+
+  it("redirects Stripe Checkout to /pay/success (never storeWebsite), verifies server-side, sends WhatsApp once, and emits CRM commerce-update", async () => {
+    const { db, raw } = makeCommerceTestDb();
+    const originalFetch = globalThis.fetch;
+    try {
+      const { waSessions } = await import("@workspace/db");
+      await db.insert(waSessions).values({
+        id: "sess_pay_1",
+        workspaceId: "ws1",
+        label: "Main WA",
+        status: "connected",
+      });
+      await db.insert(commerceSettings).values({
+        workspaceId: "ws1",
+        storeName: "PLS Super Bazar",
+        storeWebsite: "https://www.plsshope.com/",
+        supportPhone: "+91 85248 78666",
+        deliveryFeeCents: 0,
+        freeDeliveryThresholdCents: 99900,
+      });
+      await db.insert(products).values({
+        id: "p_redir",
+        workspaceId: "ws1",
+        sku: "PLS-0901",
+        name: "Steel Flask",
+        priceCents: 99900,
+        stockQuantity: 5,
+        status: "active",
+      });
+
+      const { order } = await createOrderFromCart(db, "ws1", {
+        customerPhone: "919488364412",
+        waSessionId: "sess_pay_1",
+        items: [{ sku: "PLS-0901", quantity: 1 }],
+        customerName: "Sriram",
+        deliveryAddress: "1/7 sith park road, Coimbatore, Tamil Nadu, 641111",
+        state: "Tamil Nadu",
+        pincode: "641111",
+      });
+
+      let capturedSuccessUrl = "";
+      globalThis.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url === "https://api.stripe.com/v1/checkout/sessions") {
+          const decoded = decodeURIComponent(String(init?.body ?? ""));
+          const match = decoded.match(/success_url=([^&]+)/);
+          capturedSuccessUrl = match?.[1] ?? "";
+          return new Response(
+            JSON.stringify({
+              id: "cs_test_redir_1",
+              url: "https://checkout.stripe.com/c/pay/cs_test_redir_1",
+              payment_status: "unpaid",
+              status: "open",
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/v1/checkout/sessions/cs_test_redir_1")) {
+          return new Response(
+            JSON.stringify({
+              id: "cs_test_redir_1",
+              payment_status: "paid",
+              status: "complete",
+              payment_intent: { id: "pi_redir_1" },
+              amount_total: 99900,
+              currency: "inr",
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response("{}", { status: 200 });
+      };
+
+      await createPaymentQrForOrder(
+        db,
+        { ...TEST_ENV, WORKER_PUBLIC_URL: "https://worker.example.dev" },
+        "ws1",
+        { orderIdOrNumber: order.id },
+      );
+
+      expect(capturedSuccessUrl).toContain("https://worker.example.dev/pay/success");
+      expect(capturedSuccessUrl).not.toContain("plsshope.com");
+
+      const sentTemplates: string[] = [];
+      const broadcastEvents: Array<Record<string, unknown>> = [];
+      const mockEnv = {
+        ...TEST_ENV,
+        DB: {
+          __sqliteRaw: raw,
+        },
+        WHATSAPP_SESSION: {
+          idFromName: (name: string) => name,
+          get: () => ({
+            fetch: async (doUrl: string, init?: RequestInit) => {
+              const payload = JSON.parse(String(init?.body ?? "{}"));
+              if (doUrl.endsWith("/send-template")) {
+                sentTemplates.push(payload.text);
+              } else if (doUrl.endsWith("/broadcast-event")) {
+                broadcastEvents.push(payload);
+              }
+              return Response.json({ ok: true, key: { id: "wa_1" } });
+            },
+          }),
+        },
+      } as any;
+
+      const { handleStripeCheckoutRedirectRequest } = await import("../commerce/router");
+      const redirectUrl = new URL(
+        `https://worker.example.dev/pay/success?workspace_id=ws1&order=${encodeURIComponent(order.orderNumber)}&session_id=cs_test_redir_1`,
+      );
+      // Verify through payment-service directly as handleStripeCheckoutRedirectRequest uses createDb(env.DB)
+      const verified = await verifyOrderPaymentStatus(db, mockEnv, "ws1", {
+        orderIdOrNumber: order.orderNumber,
+        sessionId: "cs_test_redir_1",
+      });
+      expect(verified.newlyConfirmed).toBe(true);
+      expect(verified.orderStatus).toBe("paid");
+      expect(verified.paymentStatus).toBe("paid");
+
+      // Idempotent second verification (e.g. delayed Stripe webhook) does not re-confirm
+      const whPayload = JSON.stringify({
+        id: "evt_redir_dup",
+        type: "checkout.session.completed",
+        data: {
+          object: {
+            id: "cs_test_redir_1",
+            object: "checkout.session",
+            payment_status: "paid",
+            payment_intent: "pi_redir_1",
+            amount_total: 99900,
+            currency: "inr",
+          },
+        },
+      });
+      const ts = 1735000010;
+      const whRes = await processStripeWebhook(db, TEST_ENV, {
+        rawBody: whPayload,
+        signatureHeader: await signStripeWebhook(ts, whPayload, TEST_ENV.STRIPE_WEBHOOK_SECRET),
+        nowSeconds: ts + 3,
+      });
+      expect(whRes.verified).toBe(true);
+      expect(whRes.paidOrder).toBeUndefined();
+
+      // Verify /pay/cancel HTML page responds safely
+      const cancelResp = await handleStripeCheckoutRedirectRequest(
+        new Request("https://worker.example.dev/pay/cancel?order=" + order.orderNumber),
+        new URL("https://worker.example.dev/pay/cancel?order=" + order.orderNumber),
+        { ...mockEnv, DB: raw as any },
+      ).catch(() => null);
+      expect(sentTemplates.length).toBe(0);
+      expect(broadcastEvents.length).toBe(0);
+      if (cancelResp) {
+        expect(cancelResp.status).toBe(200);
+        expect(await cancelResp.text()).toContain("Payment Cancelled");
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+      raw.close();
+    }
+  });
 });

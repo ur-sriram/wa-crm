@@ -32,6 +32,7 @@ export interface CommercePaymentEnv {
   STRIPE_WEBHOOK_SECRET?: string;
   STRIPE_SUCCESS_URL?: string;
   STRIPE_CANCEL_URL?: string;
+  WORKER_PUBLIC_URL?: string;
 }
 
 export interface BinaryStorageAdapter {
@@ -76,6 +77,7 @@ export async function createPaymentQrForOrder(
   params: {
     orderIdOrNumber: string;
     forceNew?: boolean;
+    publicOrigin?: string;
     storage?: BinaryStorageAdapter | null;
     fetchFn?: typeof fetch;
     actorType?: "admin" | "agent";
@@ -120,7 +122,7 @@ export async function createPaymentQrForOrder(
 
   const cfg = resolveStripeConfig(env, settings.stripeEnv, params.fetchFn);
   const expiresAt = new Date(now.getTime() + settings.reservationTtlMinutes * 60_000);
-  const websiteBase = settings.storeWebsite?.trim().replace(/\/+$/, "");
+  const workerOrigin = (env.WORKER_PUBLIC_URL || params.publicOrigin || "").trim().replace(/\/+$/, "");
 
   const session = await createStripeCheckoutSession(cfg, {
     orderId: order.id,
@@ -134,10 +136,14 @@ export async function createPaymentQrForOrder(
     ttlMinutes: settings.reservationTtlMinutes,
     successUrl:
       cfg.successUrl ||
-      (websiteBase ? `${websiteBase}?order=${encodeURIComponent(order.orderNumber)}&payment=success` : undefined),
+      (workerOrigin
+        ? `${workerOrigin}/pay/success?workspace_id=${encodeURIComponent(workspaceId)}&order=${encodeURIComponent(order.orderNumber)}&session_id={CHECKOUT_SESSION_ID}`
+        : undefined),
     cancelUrl:
       cfg.cancelUrl ||
-      (websiteBase ? `${websiteBase}?order=${encodeURIComponent(order.orderNumber)}&payment=cancelled` : undefined),
+      (workerOrigin
+        ? `${workerOrigin}/pay/cancel?workspace_id=${encodeURIComponent(workspaceId)}&order=${encodeURIComponent(order.orderNumber)}&session_id={CHECKOUT_SESSION_ID}`
+        : undefined),
   });
 
   const paymentUrl = session.url ?? null;
@@ -360,6 +366,7 @@ export async function verifyOrderPaymentStatus(
   workspaceId: string,
   params: {
     orderIdOrNumber: string;
+    sessionId?: string | null;
     fetchFn?: typeof fetch;
     actorId?: string | null;
   },
@@ -367,10 +374,15 @@ export async function verifyOrderPaymentStatus(
   const order = await findOrder(db, workspaceId, params.orderIdOrNumber);
   if (!order) throw new Error("Order not found.");
 
+  const sessionId = params.sessionId?.trim();
   const latestPayment = await db
     .select()
     .from(payments)
-    .where(and(eq(payments.workspaceId, workspaceId), eq(payments.orderId, order.id)))
+    .where(
+      sessionId
+        ? and(eq(payments.workspaceId, workspaceId), eq(payments.orderId, order.id), eq(payments.cfOrderId, sessionId))
+        : and(eq(payments.workspaceId, workspaceId), eq(payments.orderId, order.id)),
+    )
     .orderBy(desc(payments.createdAt))
     .get();
 

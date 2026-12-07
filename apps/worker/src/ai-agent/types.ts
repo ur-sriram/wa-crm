@@ -28,6 +28,11 @@ export interface AgentEnv {
   STRIPE_WEBHOOK_SECRET?: string;
   STRIPE_SUCCESS_URL?: string;
   STRIPE_CANCEL_URL?: string;
+  WORKER_PUBLIC_URL?: string;
+  DELHIVERY_API_TOKEN?: string;
+  DELHIVERY_STAGING_API_TOKEN?: string;
+  DELHIVERY_PICKUP_LOCATION?: string;
+  WHATSAPP_SESSION?: DurableObjectNamespace;
 }
 
 export type AgentProvider = "cloudflare" | "gemini" | "openai" | "openrouter" | "custom_openai";

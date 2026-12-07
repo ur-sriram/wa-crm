@@ -35,9 +35,11 @@ import {
 } from "@workspace/ui/components/sheet"
 import { Textarea } from "@workspace/ui/components/textarea"
 import {
+  ExternalLinkIcon,
   FileTextIcon,
   Loader2Icon,
   MessageSquareIcon,
+  PackageCheckIcon,
   QrCodeIcon,
   RefreshCwIcon,
   RotateCcwIcon,
@@ -47,7 +49,9 @@ import { toast } from "sonner"
 import { waApi } from "@/lib/wa-api"
 import {
   cancelOrderAdminFn,
+  createDelhiveryShipmentFn,
   getOrderDetailFn,
+  syncDelhiveryTrackingFn,
   triggerOrderQrFn,
   updateOrderTrackingFn,
   verifyOrderPaymentFn,
@@ -120,7 +124,46 @@ export function OrderDetailSheet({
     queryClient.invalidateQueries({ queryKey: ["order-detail", workspaceId, orderId] })
     queryClient.invalidateQueries({ queryKey: ["products", workspaceId] })
     queryClient.invalidateQueries({ queryKey: ["customers", workspaceId] })
+    queryClient.invalidateQueries({ queryKey: ["dashboard-overview", workspaceId] })
   }
+
+  const createDelhiveryMutation = useMutation({
+    mutationFn: (forceNew: boolean) =>
+      createDelhiveryShipmentFn({
+        data: { workspaceId, orderId: orderId!, forceNew, sendWhatsapp: notifyWhatsapp },
+      }),
+    onSuccess: (res) => {
+      setCourierName(res.courierName)
+      setTrackingId(res.waybill)
+      setTrackingUrl(res.trackingUrl)
+      setStatus(res.status)
+      setDeliveryStatus(res.deliveryStatus)
+      refreshAll()
+      toast.success(
+        `Delhivery AWB ${res.waybill} generated${res.whatsappNotified ? " & sent on WhatsApp" : ""}`
+      )
+    },
+    onError: (err) =>
+      toast.error(err instanceof Error ? err.message : "Failed to create Delhivery shipment"),
+  })
+
+  const syncDelhiveryMutation = useMutation({
+    mutationFn: (advanceTestStage: boolean) =>
+      syncDelhiveryTrackingFn({
+        data: { workspaceId, orderId: orderId!, sendWhatsapp: notifyWhatsapp, advanceTestStage },
+      }),
+    onSuccess: (res) => {
+      setStatus(res.status)
+      setDeliveryStatus(res.deliveryStatus)
+      if (res.tracking.trackingUrl) setTrackingUrl(res.tracking.trackingUrl)
+      refreshAll()
+      toast.success(
+        `Delhivery status: ${res.tracking.statusText}${res.whatsappNotified ? " (WhatsApp notified)" : ""}`
+      )
+    },
+    onError: (err) =>
+      toast.error(err instanceof Error ? err.message : "Failed to sync Delhivery tracking"),
+  })
 
   const updateMutation = useMutation({
     mutationFn: () =>
@@ -428,9 +471,77 @@ export function OrderDetailSheet({
               }}
               className="flex flex-col gap-3"
             >
-              <h4 className="flex items-center gap-1.5 text-sm font-semibold">
-                <TruckIcon className="size-4" /> Order &amp; Delivery Tracking
-              </h4>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="flex items-center gap-1.5 text-sm font-semibold">
+                  <TruckIcon className="size-4" /> Order &amp; Delivery Tracking
+                </h4>
+                {order.status !== "cancelled" && order.status !== "refunded" && (
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={createDelhiveryMutation.isPending}
+                      onClick={() => createDelhiveryMutation.mutate(false)}
+                    >
+                      {createDelhiveryMutation.isPending ? (
+                        <Loader2Icon className="me-1.5 size-3.5 animate-spin" />
+                      ) : (
+                        <PackageCheckIcon className="me-1.5 size-3.5" />
+                      )}
+                      {trackingId ? "Delhivery AWB" : "Generate Delhivery AWB"}
+                    </Button>
+                    {trackingId && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        disabled={syncDelhiveryMutation.isPending}
+                        onClick={() => syncDelhiveryMutation.mutate(false)}
+                      >
+                        {syncDelhiveryMutation.isPending ? (
+                          <Loader2Icon className="me-1.5 size-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCwIcon className="me-1.5 size-3.5" />
+                        )}
+                        Sync Tracking
+                      </Button>
+                    )}
+                    {trackingId && courierName.toLowerCase().includes("test") && deliveryStatus !== "delivered" && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={syncDelhiveryMutation.isPending}
+                        onClick={() => syncDelhiveryMutation.mutate(true)}
+                      >
+                        Advance Test Stage
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {trackingUrl && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/20 bg-primary/5 px-3 py-2 text-xs">
+                  <div className="flex flex-col">
+                    <span className="font-semibold text-foreground">
+                      {courierName || "Courier"} · AWB {trackingId}
+                    </span>
+                    <span className="text-muted-foreground">
+                      Delivery stage: {DELIVERY_STATUS_LABELS[deliveryStatus]}
+                    </span>
+                  </div>
+                  <a
+                    href={trackingUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-medium text-primary underline underline-offset-2"
+                  >
+                    Open Live Tracking Link <ExternalLinkIcon className="size-3.5" />
+                  </a>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="flex flex-col gap-1.5">

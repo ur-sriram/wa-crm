@@ -20,6 +20,8 @@ import { getCustomerProfileWithHistory, normalizeCustomerPhone, updateCustomerPr
 import { formatWhatsappInvoiceText } from "../commerce/invoice-service";
 import { calculateOrderFromItems, createOrderFromCart, getOrderDetail, MissingCustomerFieldsError } from "../commerce/order-service";
 import { cancelOrderAndMaybeRefund, createPaymentQrForOrder, verifyOrderPaymentStatus } from "../commerce/payment-service";
+import { syncDelhiveryTrackingForOrder } from "../commerce/shipment-service";
+import { emitWorkspaceCommerceUpdate } from "../commerce/whatsapp-notify";
 import { createMediaStorage } from "../lib/media-storage";
 import { retrieveContext } from "./rag";
 import type { AgentContext, ToolDefinition } from "./types";
@@ -644,6 +646,12 @@ export function buildCommerceTools(): ToolDefinition[] {
             idempotencyKey: idemKey,
             actorType: "agent",
           });
+          await emitWorkspaceCommerceUpdate(db, ctx.env, ctx.workspaceId, {
+            orderId: created.order.id,
+            action: "order.created",
+            waSessionId: ctx.waSessionId ?? null,
+            conversationId: ctx.conversationId ?? null,
+          });
           return JSON.stringify({
             ok: true,
             duplicate: created.duplicate,
@@ -725,6 +733,12 @@ export function buildCommerceTools(): ToolDefinition[] {
             },
             actorType: "agent",
           });
+          await emitWorkspaceCommerceUpdate(db, ctx.env, ctx.workspaceId, {
+            orderId: res.order.id,
+            action: "payment.qr_created",
+            waSessionId: res.order.waSessionId,
+            conversationId: res.order.conversationId,
+          });
 
           if (res.payment.qrImageKey) {
             ctx.queuedMediaAttachments = ctx.queuedMediaAttachments ?? [];
@@ -768,6 +782,14 @@ export function buildCommerceTools(): ToolDefinition[] {
           const res = await verifyOrderPaymentStatus(db, ctx.env, ctx.workspaceId, {
             orderIdOrNumber: detail.order.id,
           });
+          if (res.verifiedPaid) {
+            await emitWorkspaceCommerceUpdate(db, ctx.env, ctx.workspaceId, {
+              orderId: res.order.id,
+              action: "payment.verified",
+              waSessionId: res.order.waSessionId,
+              conversationId: res.order.conversationId,
+            });
+          }
           return JSON.stringify({
             orderNumber: detail.order.orderNumber,
             orderStatus: res.orderStatus,
@@ -841,14 +863,32 @@ export function buildCommerceTools(): ToolDefinition[] {
         const db = createDb(ctx.env.DB);
         const detail = await assertOrderOwnedByCaller(db, ctx, String(args.orderNumberOrId ?? ""));
         if (!detail) return JSON.stringify({ error: "Order not found." });
+        let latestOrder = detail.order;
+        let delhiveryLocation: string | undefined;
+        let delhiveryStatusText: string | undefined;
+        if (latestOrder.trackingId && latestOrder.courierName?.toLowerCase().includes("delhivery")) {
+          try {
+            const synced = await syncDelhiveryTrackingForOrder(db, ctx.env, ctx.workspaceId, {
+              orderIdOrNumber: latestOrder.id,
+              actorType: "agent",
+            });
+            latestOrder = synced.order;
+            delhiveryLocation = synced.tracking.location;
+            delhiveryStatusText = synced.tracking.statusText;
+          } catch {
+            // Fall back cleanly to the last persisted tracking state in D1.
+          }
+        }
         return JSON.stringify({
-          orderNumber: detail.order.orderNumber,
-          status: detail.order.status,
-          deliveryStatus: detail.order.deliveryStatus,
-          courierName: detail.order.courierName,
-          trackingId: detail.order.trackingId,
-          trackingUrl: detail.order.trackingUrl,
-          trackingAvailable: Boolean(detail.order.trackingId || detail.order.trackingUrl),
+          orderNumber: latestOrder.orderNumber,
+          status: latestOrder.status,
+          deliveryStatus: latestOrder.deliveryStatus,
+          courierName: latestOrder.courierName,
+          trackingId: latestOrder.trackingId,
+          trackingUrl: latestOrder.trackingUrl,
+          delhiveryStatusText,
+          delhiveryLocation,
+          trackingAvailable: Boolean(latestOrder.trackingId || latestOrder.trackingUrl),
         });
       },
     },

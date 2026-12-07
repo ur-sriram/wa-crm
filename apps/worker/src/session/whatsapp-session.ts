@@ -1249,7 +1249,7 @@ export class WhatsAppSession implements DurableObject {
             return Response.json({ ok: false, error: "Template media not found in storage" }, { status: 404 });
           }
           const buffer = Buffer.from(await object.arrayBuffer());
-          mediaMime = object.httpMetadata?.contentType || "application/octet-stream";
+          mediaMime = object.httpMetadata.contentType || "application/octet-stream";
           mediaType = mediaTypeFromMime(mediaMime);
           const captionText = body.text?.trim() || undefined;
           if (mediaType === "image")
@@ -1305,6 +1305,21 @@ export class WhatsAppSession implements DurableObject {
       } catch (err: any) {
         this.log("error", `Send-template failed: ${err?.message || err}`);
         return Response.json({ ok: false, error: publicMessage(err, "Send-template failed. Please try again.") }, { status: publicStatus(err) });
+      }
+    }
+
+    // ── POST /broadcast-event ──
+    // Internal worker hook to push non-message workspace events (such as `commerce-update`
+    // after Stripe webhook / checkout receipt / Delhivery tracking sync) to connected CRM browsers.
+    if (request.method === "POST" && url.pathname === "/broadcast-event") {
+      try {
+        const body = readJson<Record<string, unknown>>(await request.json());
+        if (typeof body.type === "string" && body.type) {
+          this.broadcast(body);
+        }
+        return Response.json({ ok: true });
+      } catch {
+        return Response.json({ ok: false }, { status: 400 });
       }
     }
 

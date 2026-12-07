@@ -39,6 +39,9 @@ export interface CommerceSettingsDto {
   paymentGateway: "stripe" | "cashfree"
   stripeEnv: "test" | "live"
   cashfreeEnv: "sandbox" | "production"
+  delhiveryEnabled: boolean
+  delhiveryMode: "test" | "live"
+  delhiveryPickupLocation: string
   defaultWaSessionId: string
 }
 
@@ -95,6 +98,9 @@ export const getCommerceSettingsFn = createServerFn()
         paymentGateway: row?.paymentGateway ?? "stripe",
         stripeEnv: row?.stripeEnv ?? "test",
         cashfreeEnv: row?.cashfreeEnv ?? "sandbox",
+        delhiveryEnabled: row?.delhiveryEnabled ?? true,
+        delhiveryMode: row?.delhiveryMode ?? "test",
+        delhiveryPickupLocation: row?.delhiveryPickupLocation ?? "",
         defaultWaSessionId: row?.defaultWaSessionId ?? "",
       }
 
@@ -126,6 +132,9 @@ const updateSchema = z.object({
   paymentGateway: z.enum(["stripe", "cashfree"]).optional().default("stripe"),
   stripeEnv: z.enum(["test", "live"]).optional().default("test"),
   cashfreeEnv: z.enum(["sandbox", "production"]).optional().default("sandbox"),
+  delhiveryEnabled: z.boolean().optional().default(true),
+  delhiveryMode: z.enum(["test", "live"]).optional().default("test"),
+  delhiveryPickupLocation: z.string().trim().max(120).optional().default(""),
   defaultWaSessionId: z.string().trim(),
 })
 
@@ -161,6 +170,9 @@ export const updateCommerceSettingsFn = createServerFn({ method: "POST" })
         paymentGateway: data.paymentGateway,
         stripeEnv: data.stripeEnv,
         cashfreeEnv: data.cashfreeEnv,
+        delhiveryEnabled: data.delhiveryEnabled,
+        delhiveryMode: data.delhiveryMode,
+        delhiveryPickupLocation: data.delhiveryPickupLocation.trim() || null,
         defaultWaSessionId: data.defaultWaSessionId || null,
         updatedAt: now,
       }
@@ -185,6 +197,8 @@ export const updateCommerceSettingsFn = createServerFn({ method: "POST" })
             paymentGateway: data.paymentGateway,
             stripeEnv: data.stripeEnv,
             upiEnabled: data.upiEnabled,
+            delhiveryEnabled: data.delhiveryEnabled,
+            delhiveryMode: data.delhiveryMode,
           }),
         }),
       ])
