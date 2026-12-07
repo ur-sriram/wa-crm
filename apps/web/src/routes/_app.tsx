@@ -24,9 +24,9 @@ export const Route = createFileRoute("/_app")({
     // in lib/auth.ts) — no manual cookie forwarding needed here.
     const result = await getCurrentUser()
     if (!result) throw redirect({ to: "/login" })
-    const { workspaceId } = result
+    const { workspaceId, role, permissions } = result
     if (!workspaceId) throw redirect({ to: "/create-workspace" })
-    return { user: result.user, workspaceId }
+    return { user: result.user, workspaceId, role, permissions }
   },
   pendingComponent: PageSkeleton,
   pendingMs: 150,
@@ -34,7 +34,7 @@ export const Route = createFileRoute("/_app")({
 })
 
 function AppLayout() {
-  const { user, workspaceId } = useRouteContext({
+  const { user, workspaceId, role, permissions } = useRouteContext({
     from: Route.id,
   })
   const matches = useMatches()
@@ -44,7 +44,7 @@ function AppLayout() {
     [...matches]
       .reverse()
       .find((m) => (m.staticData as { title?: string } | undefined)?.title)
-      ?.staticData?.title ?? "Replyloom"
+      ?.staticData?.title ?? "WhatsApp CRM"
   /* eslint-enable @typescript-eslint/no-unnecessary-condition */
 
   return (
@@ -58,7 +58,13 @@ function AppLayout() {
           } as React.CSSProperties
         }
       >
-        <AppSidebar user={user} variant="inset" />
+        <AppSidebar
+          user={user}
+          workspaceId={workspaceId}
+          role={role}
+          permissions={permissions}
+          variant="inset"
+        />
         <SidebarInset>
           <SiteHeader title={title} />
           <div className="flex min-h-0 flex-1 flex-col bg-primary/10">
@@ -67,7 +73,7 @@ function AppLayout() {
             </div>
           </div>
         </SidebarInset>
-        <SetupChecklist />
+        <SetupChecklist role={role} permissions={permissions} />
       </SidebarProvider>
     </RealtimeProvider>
   )

@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers"
 import { createDb, eq, and, desc, waSessions } from "@workspace/db"
 import { withSafeErrors } from "@/lib/errors"
 import { toEpochSeconds } from "@/lib/dates"
-import { requireWorkspaceAccess, requirePermission, requireCurrentPermission } from "@/lib/auth"
+import { requireAnyPermission, requireWorkspaceAccess, requirePermission, requireCurrentPermission } from "@/lib/auth"
 import { fetchWaWorker } from "@/lib/wa-engine"
 
 function getDb() {
@@ -43,7 +43,16 @@ export const getSessions = createServerFn()
   .validator((data: { workspaceId: string }) => data)
   .handler(
     withSafeErrors(async ({ data }) => {
-      await requireWorkspaceAccess(data.workspaceId)
+      await requireAnyPermission(data.workspaceId, [
+        "manage_integrations",
+        "view_inbox",
+        "view_pipeline",
+        "manage_tickets",
+        "view_commerce",
+        "manage_broadcasts",
+        "manage_settings",
+        "manage_commerce_settings",
+      ])
       const db = getDb()
 
       const rows = await db

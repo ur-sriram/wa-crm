@@ -23,7 +23,7 @@ import {
 import { normalizePhoneNumber } from "@workspace/db/phone"
 import { withSafeErrors } from "@/lib/errors"
 import { toEpochSeconds } from "@/lib/dates"
-import { requireCurrentWorkspaceId, requirePermission, requireCurrentPermission } from "@/lib/auth"
+import { requireAnyPermission, requireCurrentWorkspaceId, requirePermission, requireCurrentPermission } from "@/lib/auth"
 import { cursorLimit, decodeCursor, toCursorPage } from "@/lib/cursor"
 import { COUNTER, cappedCount, readCount } from "@/lib/counts"
 
@@ -88,6 +88,12 @@ export const getContactsPage = createServerFn()
   )
   .handler(
     withSafeErrors(async ({ data }) => {
+      await requireAnyPermission(data.workspaceId, [
+        "manage_contacts",
+        "view_inbox",
+        "manage_broadcasts",
+        "view_commerce",
+      ])
       const db = getDb()
       const limit = cursorLimit(data.limit)
       const cursor = decodeCursor(data.cursor, ["n", "s"] as const)
@@ -551,6 +557,12 @@ export const searchContacts = createServerFn()
   )
   .handler(
     withSafeErrors(async ({ data }) => {
+      await requireAnyPermission(data.workspaceId, [
+        "manage_contacts",
+        "view_inbox",
+        "manage_broadcasts",
+        "view_commerce",
+      ])
       const db = getDb()
       const q = data.query.trim().slice(0, 100)
       const conds = [
@@ -758,6 +770,12 @@ export const getGroupMembers = createServerFn()
   .validator((data: { workspaceId: string; groupJid: string }) => data)
   .handler(
     withSafeErrors(async ({ data }) => {
+      await requireAnyPermission(data.workspaceId, [
+        "manage_contacts",
+        "view_inbox",
+        "manage_broadcasts",
+        "view_commerce",
+      ])
       const db = getDb()
 
       // Find the group by JID for this workspace

@@ -11,7 +11,7 @@ import {
   or,
   sql,
 } from "@workspace/db"
-import { requirePermission } from "@/lib/auth"
+import { requireAnyPermission, requirePermission } from "@/lib/auth"
 import { toEpochSeconds } from "@/lib/dates"
 import { UserFacingError, withSafeErrors } from "@/lib/errors"
 import { callEngine } from "@/lib/wa-engine"
@@ -80,7 +80,7 @@ export const getKnowledgeEntriesFn = createServerFn()
   .validator((data: { workspaceId: string; category?: string; q?: string }) => data)
   .handler(
     withSafeErrors(async ({ data }) => {
-      await requirePermission(data.workspaceId, "view_commerce")
+      await requireAnyPermission(data.workspaceId, ["manage_settings", "view_commerce"])
       const db = getDb()
       const q = (data.q ?? "").trim()
       const pat = q ? `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null

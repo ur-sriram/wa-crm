@@ -4,7 +4,7 @@ import { createDb, eq, and, desc, sql, mediaAssets } from "@workspace/db"
 import { withSafeErrors } from "@/lib/errors"
 import { toEpochSeconds } from "@/lib/dates"
 import { callEngine } from "@/lib/wa-engine"
-import { requireWorkspaceAccess, requirePermission, requireCurrentPermission } from "@/lib/auth"
+import { requireAnyPermission, requireWorkspaceAccess, requirePermission, requireCurrentPermission } from "@/lib/auth"
 import { cursorLimit, decodeCursor, toCursorPage } from "@/lib/cursor"
 import { COUNTER, cappedCount, readCount } from "@/lib/counts"
 
@@ -29,7 +29,7 @@ export const getMediaAssetsPage = createServerFn()
   )
   .handler(
     withSafeErrors(async ({ data }) => {
-      await requireWorkspaceAccess(data.workspaceId)
+      await requireAnyPermission(data.workspaceId, ["manage_settings", "send_messages", "view_inbox"])
       const db = getDb()
       const limit = cursorLimit(data.limit, 30)
       const cursor = decodeCursor(data.cursor, ["n", "s"] as const)
