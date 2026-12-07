@@ -122,7 +122,7 @@ export const upsertKnowledgeEntryFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => upsertSchema.parse(data))
   .handler(
     withSafeErrors(async ({ data }) => {
-      const { userId } = await requirePermission(data.workspaceId, "manage_automation")
+      const { userId } = await requirePermission(data.workspaceId, "manage_settings")
       const db = getDb()
       const now = new Date()
 
@@ -221,7 +221,7 @@ export const deleteKnowledgeEntryFn = createServerFn({ method: "POST" })
   .validator((data: { workspaceId: string; id: string }) => data)
   .handler(
     withSafeErrors(async ({ data }) => {
-      await requirePermission(data.workspaceId, "manage_automation")
+      await requirePermission(data.workspaceId, "manage_settings")
       const db = getDb()
       await db
         .delete(knowledgeEntries)
@@ -236,7 +236,7 @@ export const syncAllKnowledgeFn = createServerFn({ method: "POST" })
   .validator((data: { workspaceId: string }) => data)
   .handler(
     withSafeErrors(async ({ data }) => {
-      await requirePermission(data.workspaceId, "manage_automation")
+      await requirePermission(data.workspaceId, "manage_settings")
       const db = getDb()
       const entries = await db
         .select()

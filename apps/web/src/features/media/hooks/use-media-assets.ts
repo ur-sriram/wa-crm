@@ -4,7 +4,7 @@ import { createDb, eq, and, desc, sql, mediaAssets } from "@workspace/db"
 import { withSafeErrors } from "@/lib/errors"
 import { toEpochSeconds } from "@/lib/dates"
 import { callEngine } from "@/lib/wa-engine"
-import { requireAnyPermission, requireWorkspaceAccess, requirePermission, requireCurrentPermission } from "@/lib/auth"
+import { requireAnyPermission, requirePermission, requireCurrentPermission } from "@/lib/auth"
 import { cursorLimit, decodeCursor, toCursorPage } from "@/lib/cursor"
 import { COUNTER, cappedCount, readCount } from "@/lib/counts"
 
@@ -88,8 +88,8 @@ export const createMediaAsset = createServerFn({ method: "POST" })
   )
   .handler(
     withSafeErrors(async ({ data }) => {
+      // requirePermission already enforces membership in data.workspaceId.
       await requirePermission(data.workspaceId, "send_messages")
-      await requireWorkspaceAccess(data.workspaceId)
       const db = getDb()
       return db
         .insert(mediaAssets)
@@ -118,8 +118,12 @@ export const deleteMediaAsset = createServerFn({ method: "POST" })
         .where(eq(mediaAssets.id, data.id))
         .get()
       if (!asset) throw new Error("Media asset not found")
-      await requireWorkspaceAccess(asset.workspaceId)
-      await db.delete(mediaAssets).where(eq(mediaAssets.id, data.id))
+      // Tenant isolation: the asset's own workspace (from D1, never the
+      // client) decides both the permission check and the delete predicate.
+      await requirePermission(asset.workspaceId, "send_messages")
+      await db
+        .delete(mediaAssets)
+        .where(and(eq(mediaAssets.id, data.id), eq(mediaAssets.workspaceId, asset.workspaceId)))
       // Best-effort -- a template still pointing at this key keeps working
       // off R2's copy regardless (see ./templates.ts), this only removes
       // it from the gallery's own storage.

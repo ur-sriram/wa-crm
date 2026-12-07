@@ -10,7 +10,7 @@ import { SidebarInset, SidebarProvider } from "@workspace/ui/components/sidebar"
  * content area below the header is replaced with skeleton placeholders.
  */
 export function PageSkeleton() {
-  const { user } = useRouteContext({ from: "/_app" })
+  const { user, workspaceId } = useRouteContext({ from: "/_app" })
 
   return (
     <SidebarProvider
@@ -21,9 +21,9 @@ export function PageSkeleton() {
         } as React.CSSProperties
       }
     >
-      <AppSidebar user={user} variant="inset" />
+      <AppSidebar user={user} workspaceId={workspaceId} role={null} permissions={[]} variant="inset" />
       <SidebarInset>
-        <SiteHeader title="Replyloom" />
+        <SiteHeader title="WhatsApp CRM" />
         <div className="flex min-h-0 flex-1 flex-col bg-primary/10">
           <div className="@container/main flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto p-3 sm:p-4 md:gap-6 md:p-6">
             <div className="flex flex-1 flex-col gap-4 animate-pulse">

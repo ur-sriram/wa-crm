@@ -326,8 +326,6 @@ export const removeMember = createServerFn({ method: "POST" })
 // shape (see packages/db/src/schema/auth.ts) — we just read and write it
 // directly instead, and send the email ourselves via Resend.
 
-const INVITE_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000
-
 export const getInvitations = createServerFn()
   .validator((data: { workspaceId: string }) => data)
   .handler(
@@ -391,22 +389,14 @@ export const inviteMember = createServerFn({ method: "POST" })
           throw new UserFacingError("This person is already a member of the workspace.")
         }
 
-        const otherMemberships = await db
-          .select({ id: member.id })
-          .from(member)
-          .where(eq(member.userId, existingUser.id))
-          .all()
-
-        const existingCred = await db
-          .select({ id: account.id })
-          .from(account)
-          .where(and(eq(account.userId, existingUser.id), eq(account.providerId, "credential")))
-          .get()
-
-        const hashedPassword = await hashPassword(data.password)
+        // The user already exists (possibly in another workspace). Attach
+        // them to this workspace only: never call signUpEmail/setActive...
+        // (which would overwrite the admin's session cookie) and never
+        // insert or overwrite their credentials. The password supplied on
+        // the form is deliberately ignored in this path.
         const memberId = crypto.randomUUID()
 
-        const ops = [
+        await db.batch([
           db.insert(member).values({
             id: memberId,
             userId: existingUser.id,
@@ -424,30 +414,7 @@ export const inviteMember = createServerFn({ method: "POST" })
                 eq(invitation.status, "pending")
               )
             ),
-        ]
-
-        if (!existingCred) {
-          ops.push(
-            db.insert(account).values({
-              id: crypto.randomUUID(),
-              userId: existingUser.id,
-              accountId: existingUser.id,
-              providerId: "credential",
-              password: hashedPassword,
-              createdAt: now,
-              updatedAt: now,
-            }) as never
-          )
-        } else if (otherMemberships.length === 0) {
-          ops.push(
-            db
-              .update(account)
-              .set({ password: hashedPassword, updatedAt: now })
-              .where(eq(account.id, existingCred.id)) as never
-          )
-        }
-
-        await db.batch(ops as [any, ...any[]])
+        ])
         return {
           memberId,
           userId: existingUser.id,

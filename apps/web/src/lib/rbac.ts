@@ -1,6 +1,10 @@
+import { redirect } from "@tanstack/react-router"
 import { hasAnyPermission } from "@workspace/db"
 
 export const ROUTE_PERMISSIONS = {
+  // Personal account pages are available to every signed-in member; the
+  // empty list means "auth/workspace gate only" (see requireRoutePermission).
+  account: [],
   dashboard: ["view_commerce"],
   inbox: ["view_inbox"],
   orders: ["view_commerce"],
@@ -50,4 +54,24 @@ export function getDefaultHomeRoute(
     }
   }
   return "/account"
+}
+
+/**
+ * Builds a TanStack Start `beforeLoad` guard for a route under `_app`.
+ * `_app.tsx` puts `{ role, permissions }` into the route context after it
+ * resolves the session, so children can gate themselves without another
+ * round trip. Unauthorized callers are bounced to the first route their
+ * role *can* reach (never to a page they'll be bounced out of again).
+ *
+ * Usage: `beforeLoad: requireRoutePermission(ROUTE_PERMISSIONS.pipeline)`
+ */
+export function requireRoutePermission(requiredAnyOf: readonly string[]) {
+  return ({ context }: { context: { role?: string | null; permissions?: readonly string[] } }) => {
+    const role = context.role
+    const permissions = context.permissions ?? []
+    // An empty list means "no extra permission beyond being signed in and
+    // in a workspace" (both already enforced by `_app.tsx`'s beforeLoad).
+    if (requiredAnyOf.length === 0 || canAccessRoute(role, permissions, requiredAnyOf)) return
+    throw redirect({ to: getDefaultHomeRoute(role, permissions) })
+  }
 }

@@ -1,8 +1,10 @@
 import { createFileRoute, useRouteContext } from "@tanstack/react-router"
+import { requireRoutePermission, ROUTE_PERMISSIONS } from "@/lib/rbac"
 import { InventoryTable } from "@/features/inventory/components/inventory-table"
 
 export const Route = createFileRoute("/_app/inventory")({
   staticData: { title: "Inventory" },
+  beforeLoad: requireRoutePermission(ROUTE_PERMISSIONS.inventory),
   component: InventoryPage,
 })
 

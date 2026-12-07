@@ -1,4 +1,5 @@
 import { createFileRoute, useRouteContext } from "@tanstack/react-router"
+import { requireRoutePermission, ROUTE_PERMISSIONS } from "@/lib/rbac"
 import { useForm } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { useMutation } from "@tanstack/react-query"
@@ -22,6 +23,7 @@ import { useState } from "react"
 
 export const Route = createFileRoute("/_app/search")({
   staticData: { title: "Search" },
+  beforeLoad: requireRoutePermission(ROUTE_PERMISSIONS.search),
   component: SearchPage,
 })
 

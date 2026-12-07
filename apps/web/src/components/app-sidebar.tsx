@@ -1,5 +1,4 @@
 import * as React from "react"
-import { useQuery } from "@tanstack/react-query"
 import { WorkspaceSwitcher } from "@/features/workspaces/components/workspace-switcher"
 import { NavMain } from "@/components/nav-main"
 import { NavSecondary } from "@/components/nav-secondary"
@@ -27,7 +26,7 @@ import {
 } from "lucide-react"
 import type { AuthUser } from "@/lib/auth"
 import { canAccessRoute, ROUTE_PERMISSIONS } from "@/lib/rbac"
-import { getPendingTicketCount } from "@/features/pipeline/hooks/use-ticket-counts"
+import { useTicketCounts } from "@/features/pipeline/hooks/use-ticket-counts"
 
 interface NavEntry {
   title: string
@@ -54,13 +53,31 @@ const NAV_SECONDARY_ITEMS: NavEntry[] = [
   { title: "Settings", url: "/settings", icon: <Settings2Icon />, anyOf: ROUTE_PERMISSIONS.settings },
 ]
 
+function NavWithTicketCounts({
+  items,
+  workspaceId,
+}: {
+  items: { title: string; url: string; icon: React.ReactNode }[]
+  workspaceId: string
+}) {
+  // Shared with the Pipeline board and kept fresh by `ticket-update`.
+  const { pending } = useTicketCounts(workspaceId)
+  return (
+    <NavMain
+      items={items.map((item) =>
+        item.url === "/pipeline" ? { ...item, badge: pending } : item
+      )}
+    />
+  )
+}
+
 export function AppSidebar({
   user,
   workspaceId,
   role,
   permissions = [],
   ...props
-}: React.ComponentProps<typeof Sidebar> & {
+}: Omit<React.ComponentProps<typeof Sidebar>, "role"> & {
   user: AuthUser
   workspaceId?: string
   role?: string | null
@@ -68,22 +85,9 @@ export function AppSidebar({
 }) {
   const canSeePipeline = canAccessRoute(role, permissions, ROUTE_PERMISSIONS.pipeline)
 
-  const ticketCountQuery = useQuery({
-    queryKey: ["ticket-counts", workspaceId],
-    queryFn: () => getPendingTicketCount({ data: { workspaceId: workspaceId! } }),
-    enabled: Boolean(workspaceId) && canSeePipeline,
-    staleTime: 30_000,
-  })
-
-  const pendingTickets = ticketCountQuery.data?.pending ?? 0
-
   const navMain = NAV_MAIN_ITEMS.filter((item) =>
     canAccessRoute(role, permissions, item.anyOf)
-  ).map((item) =>
-    item.url === "/pipeline"
-      ? { title: item.title, url: item.url, icon: item.icon, badge: pendingTickets }
-      : { title: item.title, url: item.url, icon: item.icon }
-  )
+  ).map(({ title, url, icon }) => ({ title, url, icon }))
 
   const navSecondary = NAV_SECONDARY_ITEMS.filter((item) =>
     canAccessRoute(role, permissions, item.anyOf)
@@ -95,7 +99,14 @@ export function AppSidebar({
         <WorkspaceSwitcher fallbackName="WhatsApp CRM" />
       </SidebarHeader>
       <SidebarContent>
-        <NavMain items={navMain} />
+        {/* Mount the realtime-aware count only for members allowed to see
+            the Pipeline, and only with a real workspace id — the hook runs
+            a permission-gated server query. No hook called conditionally. */}
+        {canSeePipeline && workspaceId ? (
+          <NavWithTicketCounts items={navMain} workspaceId={workspaceId} />
+        ) : (
+          <NavMain items={navMain} />
+        )}
         {navSecondary.length > 0 && (
           <NavSecondary items={navSecondary} className="mt-auto" />
         )}

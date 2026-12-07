@@ -1,4 +1,5 @@
 import { createFileRoute, useRouteContext } from "@tanstack/react-router"
+import { requireRoutePermission, ROUTE_PERMISSIONS } from "@/lib/rbac"
 import { useState } from "react"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { SessionCard } from "@/features/integrations/components/session-card"
@@ -26,6 +27,7 @@ import { toast } from "sonner"
 
 export const Route = createFileRoute("/_app/integrations")({
   staticData: { title: "Integrations" },
+  beforeLoad: requireRoutePermission(ROUTE_PERMISSIONS.integrations),
   component: IntegrationsPage,
 })
 

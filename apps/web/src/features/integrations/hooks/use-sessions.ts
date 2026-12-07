@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers"
 import { createDb, eq, and, desc, waSessions } from "@workspace/db"
 import { withSafeErrors } from "@/lib/errors"
 import { toEpochSeconds } from "@/lib/dates"
-import { requireAnyPermission, requireWorkspaceAccess, requirePermission, requireCurrentPermission } from "@/lib/auth"
+import { requireAnyPermission, requirePermission, requireCurrentPermission } from "@/lib/auth"
 import { fetchWaWorker } from "@/lib/wa-engine"
 
 function getDb() {
@@ -15,12 +15,25 @@ interface LiveStatus {
   user: string | null
 }
 
+const SESSION_VIEW_PERMISSIONS = [
+  "manage_integrations",
+  "view_inbox",
+  "view_pipeline",
+  "manage_tickets",
+  "view_commerce",
+  "manage_broadcasts",
+  "manage_settings",
+  "manage_commerce_settings",
+] as const
+
 async function fetchLiveStatus(
   sessionId: string,
   workspaceId: string
 ): Promise<LiveStatus | null> {
   try {
-    await requireWorkspaceAccess(workspaceId)
+    // Permission + membership check (requireAnyPermission resolves and
+    // validates the caller's workspace; never trust the id from a row).
+    await requireAnyPermission(workspaceId, SESSION_VIEW_PERMISSIONS)
     const res = await fetchWaWorker(`/session/${sessionId}`, {
       headers: {
         Authorization: `Bearer ${(env as any).ENGINE_INTERNAL_SECRET ?? ""}`,
@@ -43,16 +56,7 @@ export const getSessions = createServerFn()
   .validator((data: { workspaceId: string }) => data)
   .handler(
     withSafeErrors(async ({ data }) => {
-      await requireAnyPermission(data.workspaceId, [
-        "manage_integrations",
-        "view_inbox",
-        "view_pipeline",
-        "manage_tickets",
-        "view_commerce",
-        "manage_broadcasts",
-        "manage_settings",
-        "manage_commerce_settings",
-      ])
+      await requireAnyPermission(data.workspaceId, SESSION_VIEW_PERMISSIONS)
       const db = getDb()
 
       const rows = await db
@@ -92,8 +96,9 @@ export const createSession = createServerFn({ method: "POST" })
   )
   .handler(
     withSafeErrors(async ({ data }) => {
+      // requirePermission also verifies the caller really belongs to this
+      // workspace — no separate workspace-access check needed.
       await requirePermission(data.workspaceId, "manage_integrations")
-      await requireWorkspaceAccess(data.workspaceId)
       const db = getDb()
 
       const session = await db
@@ -122,7 +127,6 @@ export const deleteSession = createServerFn({ method: "POST" })
         .get()
       if (!session) throw new Error("Session not found")
       await requirePermission(session.workspaceId, "manage_integrations")
-      await requireWorkspaceAccess(session.workspaceId)
       await db
         .delete(waSessions)
         .where(and(eq(waSessions.id, data.sessionId), eq(waSessions.workspaceId, session.workspaceId)))
