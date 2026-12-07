@@ -335,22 +335,22 @@ Before going live:
 - [ ] Run the test suite: `pnpm --filter worker test`
 - [ ] Verify CI pipeline passes before merging to main
 
-## Retail Commerce, Cashfree UPI & PLS Super Bazar Catalog Setup
+## Retail Commerce, Stripe Dynamic QR & PLS Super Bazar Catalog Setup
 
-### Cashfree Payment Gateway Secrets (Worker Only)
+### Stripe Payment Gateway Secrets (Worker Only)
 
-Cashfree API credentials must only be placed in Worker secrets (never in `apps/web` or tracked files):
+Stripe API credentials must only be placed in Worker secrets (never in `apps/web` or tracked files):
 
 ```bash
 cd apps/worker
-wrangler secret put CASHFREE_CLIENT_ID
-wrangler secret put CASHFREE_CLIENT_SECRET
-wrangler secret put CASHFREE_WEBHOOK_SECRET
+wrangler secret put STRIPE_SECRET_KEY
+wrangler secret put STRIPE_WEBHOOK_SECRET
 ```
 
-- Configure your Cashfree PG webhook endpoint in the Cashfree dashboard to point to `<worker-url>/webhooks/cashfree`.
-- Webhook requests are verified via HMAC-SHA256 over `${x-webhook-timestamp}${rawBody}` before updating order/payment records.
-- Switch between `sandbox` and `production` in Dashboard → **Settings → Commerce & UPI** (or override via `CASHFREE_ENV` in Worker vars).
+- Configure your Stripe webhook endpoint in the Stripe dashboard to point to `<worker-url>/webhooks/stripe` (`checkout.session.completed`, `checkout.session.expired`, `charge.refunded`).
+- Webhook requests are verified via HMAC-SHA256 `Stripe-Signature` (`t=...,v1=...`) before updating order/payment records.
+- Switch between `test` and `live` mode in Dashboard → **Settings → Commerce & Stripe**.
+- Optional external AI provider keys (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`) can also be set via `wrangler secret put` or configured per workspace in **Settings → AI Provider**.
 
 ### Importing Real Store Data (`PLS Super Bazar`)
 

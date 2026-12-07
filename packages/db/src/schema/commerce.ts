@@ -71,6 +71,12 @@ export const commerceSettings = sqliteTable("commerce_settings", {
     .notNull()
     .default("hybrid"),
   upiEnabled: integer("upi_enabled", { mode: "boolean" }).notNull().default(true),
+  paymentGateway: text("payment_gateway", { enum: ["stripe", "cashfree"] })
+    .notNull()
+    .default("stripe"),
+  stripeEnv: text("stripe_env", { enum: ["test", "live"] })
+    .notNull()
+    .default("test"),
   cashfreeEnv: text("cashfree_env", { enum: ["sandbox", "production"] })
     .notNull()
     .default("sandbox"),
@@ -354,7 +360,7 @@ export const payments = sqliteTable(
     id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
     workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
     orderId: text("order_id").notNull().references(() => orders.id, { onDelete: "cascade" }),
-    provider: text("provider").notNull().default("cashfree"),
+    provider: text("provider").notNull().default("stripe"),
     cfOrderId: text("cf_order_id").notNull(),
     cfInternalOrderId: text("cf_internal_order_id"),
     paymentSessionId: text("payment_session_id"),

@@ -21,6 +21,13 @@ export const agentConfigs = sqliteTable("agent_configs", {
   // support prompt. Never use this field for secrets or credentials.
   systemPrompt: text("system_prompt"),
   // null -> default model per role (classifier/generator/embedding)
+  provider: text("provider", { enum: ["cloudflare", "gemini", "openai", "openrouter", "custom_openai"] })
+    .notNull()
+    .default("cloudflare"),
+  apiBaseUrl: text("api_base_url"),
+  // Server-only workspace API key for external providers (Gemini/OpenAI/etc.).
+  // Never serialized back to browser clients.
+  apiKey: text("api_key"),
   classifierModel: text("classifier_model"),
   generatorModel: text("generator_model"),
   embeddingModel: text("embedding_model"),

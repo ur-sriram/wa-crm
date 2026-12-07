@@ -201,14 +201,14 @@ function buildKnowledgeEntries(workspaceId) {
       category: "refund_policy",
       title: "Refund Processing Timeline",
       content:
-        "Approved refunds for UPI orders are initiated directly via Cashfree back to the customer's original UPI/bank account and typically credit within 2–5 business days.",
+        "Approved refunds for online/QR orders are initiated directly via Stripe back to the customer's original payment method and typically credit within 5–7 business days.",
       sortOrder: 75,
     },
     {
       category: "payment_methods",
-      title: "Accepted Payment Methods (UPI QR)",
+      title: "Accepted Payment Methods (Stripe Dynamic QR & Link)",
       content:
-        "Orders placed via WhatsApp are paid using our official Cashfree dynamic UPI QR code (supports Google Pay, PhonePe, Paytm, BHIM, and all UPI apps). Payment is verified automatically in real time.",
+        "Orders placed via WhatsApp are paid using our official Stripe Dynamic QR code and checkout link (supports cards, wallets, and UPI where enabled). Payment is verified automatically in real time.",
       sortOrder: 70,
     },
   ];
@@ -239,7 +239,7 @@ function resolveTargetWorkspaceId() {
   try {
     const out = execFileSync(
       "npx",
-      ["wrangler", "d1", "execute", "whatsapp-ai", targetFlag, "--json", "--command", "SELECT id FROM organization LIMIT 1"],
+      ["wrangler", "d1", "execute", "whatsapp-ai", targetFlag, "--json", "--command", '"SELECT id FROM organization LIMIT 1"'],
       { cwd: WEB_DIR, encoding: "utf8", shell: process.platform === "win32" },
     );
     const parsed = JSON.parse(out);
@@ -255,16 +255,42 @@ async function main() {
   const productsJson = JSON.parse(readFileSync(join(DOCS_DIR, "plsshope_products.json"), "utf8"));
   const jsonItems = Array.isArray(productsJson) ? productsJson : productsJson.products || [];
   const collections = parseCollectionsCsv(join(DOCS_DIR, "plsshope_collections.csv"));
-  const pdfRegister = await parsePdfCatalogue(join(DOCS_DIR, "PLS_Super_Bazar_Product_Catalogue_2026-12-06.pdf"));
+  const pdfPath = join(DOCS_DIR, "PLS_Super_Bazar_Product_Catalogue_2026-12-06.pdf");
+  const pdfRegister = await parsePdfCatalogue(pdfPath);
 
   const workspaceId = dryRun ? explicitWorkspaceId || "ws_preview" : resolveTargetWorkspaceId();
   const stmts = [];
+  const catalogueMediaKey = `${workspaceId}/templates/pls-super-bazar-catalogue.pdf`;
+  const catalogueAssetId = `pls_cat_media_${stableId(workspaceId)}`;
+
+  // Store the catalogue PDF directly in D1 media_blobs + media_assets (Media Gallery)
+  // and pre-link commerce_settings.catalogue_media_key so zero manual setup is required.
+  let pdfChunkCount = 0;
+  if (existsSync(pdfPath)) {
+    const pdfBytes = readFileSync(pdfPath);
+    // Keep each SQL INSERT safely below D1's 100 KB per-statement limit on --remote.
+    const chunkBytes = 64 * 1024;
+    stmts.push(`DELETE FROM media_blobs WHERE media_key = ${sqlStr(catalogueMediaKey)};`);
+    for (let offset = 0; offset < pdfBytes.length; offset += chunkBytes) {
+      const slice = pdfBytes.subarray(offset, offset + chunkBytes);
+      stmts.push(
+        `INSERT INTO media_blobs (media_key, chunk_index, mime_type, data_base64, byte_length)
+         VALUES (${sqlStr(catalogueMediaKey)}, ${pdfChunkCount}, 'application/pdf', ${sqlStr(slice.toString("base64"))}, ${slice.length});`,
+      );
+      pdfChunkCount++;
+    }
+    stmts.push(
+      `INSERT INTO media_assets (id, workspace_id, media_key, media_mime, media_type, file_name, file_size_bytes)
+       VALUES (${sqlStr(catalogueAssetId)}, ${sqlStr(workspaceId)}, ${sqlStr(catalogueMediaKey)}, 'application/pdf', 'document', 'PLS_Super_Bazar_Product_Catalogue_2026-12-06.pdf', ${pdfBytes.length})
+       ON CONFLICT(id) DO UPDATE SET media_key = excluded.media_key, file_size_bytes = excluded.file_size_bytes;`,
+    );
+  }
 
   // Ensure workspace defaults & commerce settings
   stmts.push(
-    `INSERT INTO commerce_settings (workspace_id, store_name, store_address, support_phone, support_email, store_website, sku_prefix, order_prefix, currency, country_code, tax_rate_bps, delivery_fee_cents, free_delivery_threshold_cents, free_delivery_states_json, shopping_mode, upi_enabled, cashfree_env)
-     VALUES (${sqlStr(workspaceId)}, 'PLS Super Bazar', '1G, Near Pudupalam Bus Stop, Sivananda Colony, Coimbatore – 641012, Tamil Nadu, India', '+91 85248 78666', 'plsshopecustomercare@gmail.com', 'https://www.plsshope.com/', 'PLS', 'PLS-ORD', 'INR', '91', 0, 6000, 99900, '["Tamil Nadu"]', 'hybrid', 1, 'sandbox')
-     ON CONFLICT(workspace_id) DO UPDATE SET store_name = excluded.store_name, store_address = excluded.store_address, support_phone = excluded.support_phone, support_email = excluded.support_email, free_delivery_threshold_cents = excluded.free_delivery_threshold_cents, free_delivery_states_json = excluded.free_delivery_states_json;`,
+    `INSERT INTO commerce_settings (workspace_id, store_name, store_address, support_phone, support_email, store_website, sku_prefix, order_prefix, currency, country_code, tax_rate_bps, delivery_fee_cents, free_delivery_threshold_cents, free_delivery_states_json, catalogue_media_key, shopping_mode, upi_enabled, payment_gateway, stripe_env)
+     VALUES (${sqlStr(workspaceId)}, 'PLS Super Bazar', '1G, Near Pudupalam Bus Stop, Sivananda Colony, Coimbatore – 641012, Tamil Nadu, India', '+91 85248 78666', 'plsshopecustomercare@gmail.com', 'https://www.plsshope.com/', 'PLS', 'PLS-ORD', 'INR', '91', 0, 6000, 99900, '["Tamil Nadu"]', ${sqlStr(existsSync(pdfPath) ? catalogueMediaKey : null)}, 'hybrid', 1, 'stripe', 'test')
+     ON CONFLICT(workspace_id) DO UPDATE SET store_name = excluded.store_name, store_address = excluded.store_address, support_phone = excluded.support_phone, support_email = excluded.support_email, free_delivery_threshold_cents = excluded.free_delivery_threshold_cents, free_delivery_states_json = excluded.free_delivery_states_json, catalogue_media_key = COALESCE(commerce_settings.catalogue_media_key, excluded.catalogue_media_key), payment_gateway = 'stripe';`,
   );
 
   let productCount = 0;
@@ -328,7 +354,7 @@ async function main() {
   }
 
   console.log(
-    `[import-pls-catalog] Parsed ${productCount} products, ${variantCount} variants, ${collections.length} collections, ${kbEntries.length} knowledge entries (PDF matches: ${pdfRegister.size}).`,
+    `[import-pls-catalog] Parsed ${productCount} products, ${variantCount} variants, ${collections.length} collections, ${kbEntries.length} knowledge entries (PDF matches: ${pdfRegister.size}, catalogue chunks: ${pdfChunkCount}).`,
   );
 
   if (dryRun) {
@@ -338,12 +364,27 @@ async function main() {
 
   const tmpDir = mkdtempSync(join(tmpdir(), "pls-import-"));
   const targetFlag = isRemote ? "--remote" : "--local";
-  const batchSize = isRemote ? 200 : stmts.length;
-  for (let i = 0; i < stmts.length; i += batchSize) {
-    const chunk = stmts.slice(i, i + batchSize);
+  // Split SQL into bounded batches (~900 KB / 150 statements max) so large PDF chunks execute safely in remote D1.
+  const batches = [];
+  let curBatch = [];
+  let curBytes = 0;
+  for (const s of stmts) {
+    const sBytes = Buffer.byteLength(s, "utf8");
+    if (curBatch.length > 0 && (curBatch.length >= 150 || curBytes + sBytes > 900_000)) {
+      batches.push(curBatch);
+      curBatch = [];
+      curBytes = 0;
+    }
+    curBatch.push(s);
+    curBytes += sBytes;
+  }
+  if (curBatch.length > 0) batches.push(curBatch);
+
+  for (let i = 0; i < batches.length; i++) {
+    const chunk = batches[i];
     const sqlFile = join(tmpDir, `pls_import_${i}.sql`);
     writeFileSync(sqlFile, chunk.join("\n") + "\n", "utf8");
-    console.log(`[import-pls-catalog] Executing batch ${Math.floor(i / batchSize) + 1}/${Math.ceil(stmts.length / batchSize)} (${chunk.length} statements)...`);
+    console.log(`[import-pls-catalog] Executing batch ${i + 1}/${batches.length} (${chunk.length} statements)...`);
     execFileSync("npx", ["wrangler", "d1", "execute", "whatsapp-ai", targetFlag, "--file", sqlFile], {
       cwd: WEB_DIR,
       stdio: "inherit",

@@ -225,6 +225,13 @@
       "when": 1796499958025,
       "tag": "0034_legal_tombstone",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "6",
+      "when": 1796579883986,
+      "tag": "0035_special_emma_frost",
+      "breakpoints": true
     }
   ]
 }
