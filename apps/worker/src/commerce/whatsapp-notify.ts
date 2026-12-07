@@ -118,6 +118,52 @@ export async function sendWhatsappCommerceMessage(
   }
 }
 
+/** Payload mirrored by the web realtime layer (`ticket-update` event). */
+export interface TicketUpdateEvent {
+  ticketId: string;
+  conversationId: string;
+  status: "issue" | "progress" | "completed";
+  workspaceId: string;
+}
+
+/**
+ * Pushes a support-ticket change to every CRM browser attached to this
+ * workspace's WhatsAppSession DO. Same transport as commerce-update, so the
+ * Kanban board, Inbox dropdown and sidebar bubble all stay in sync.
+ */
+export async function emitWorkspaceTicketUpdate(
+  db: Db,
+  env: { WHATSAPP_SESSION?: DurableObjectNamespace },
+  workspaceId: string,
+  extra: TicketUpdateEvent & { waSessionId?: string | null },
+): Promise<void> {
+  try {
+    const sessionId = await resolveWorkspaceWaSessionId(
+      db,
+      workspaceId,
+      extra.waSessionId,
+      extra.conversationId,
+    );
+    if (!sessionId || !env.WHATSAPP_SESSION) return;
+    await env.WHATSAPP_SESSION.get(env.WHATSAPP_SESSION.idFromName(sessionId)).fetch(
+      "http://do/broadcast-event",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "ticket-update",
+          ticketId: extra.ticketId,
+          conversationId: extra.conversationId,
+          status: extra.status,
+          workspaceId: extra.workspaceId,
+        }),
+      },
+    );
+  } catch {
+    // Live WebSocket broadcast is best-effort; never fail a ticket mutation.
+  }
+}
+
 export async function emitWorkspaceCommerceUpdate(
   db: Db,
   env: { WHATSAPP_SESSION?: DurableObjectNamespace },

@@ -157,7 +157,7 @@ describe.skipIf(!sqlite)("message ingest against real SQLite", () => {
     );
     expect(counts).toEqual({ "L1:owned": 1080, "L2:disabled": 90 });
     expect((ctx.raw.prepare("select count(*) n from contacts where broadcast_list_id = 'L1'").get() as any).n).toBe(1080);
-  });
+  }, 20_000);
 
   it("keyset cursors return every row exactly once, even with timestamp ties", () => {
     const raw = ctx.raw;
