@@ -138,8 +138,8 @@ export function assertCallerWorkspace(caller: Caller, workspaceId: string): Resp
 }
 
 // ── Media size caps ─────────────────────────────────────────────────────────
-/** Max bytes accepted for library-media uploads (POST /media/upload). 16 MB. */
-export const MAX_MEDIA_UPLOAD_BYTES = 16 * 1024 * 1024;
+/** Max bytes accepted for library-media uploads (POST /media/upload). 25 MB. */
+export const MAX_MEDIA_UPLOAD_BYTES = 25 * 1024 * 1024;
 /** Max bytes accepted for per-message media sends (POST /session/:id/send-media). 64 MB. */
 export const MAX_SEND_MEDIA_BYTES = 64 * 1024 * 1024;
 // SSRF & DNS-rebinding guard -- shared with the web app, see packages/db lib/safe-url.ts

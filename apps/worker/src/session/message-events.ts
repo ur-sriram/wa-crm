@@ -12,10 +12,53 @@ import type {ParsedMessage} from "../db/sync";
 import { downloadAndStoreMedia } from "../media";
 import { findAutoReply, dispatchWebhookEvent } from "../automation";
 import { maybeAiAutoReplyWithMedia } from "../ai-autoreply";
-import { createB2Storage } from "../lib/b2-storage";
+import { createMediaStorage } from "../lib/media-storage";
 import { indexMessageForSearch } from "../search";
 import { TtlCache } from "../ttl-cache";
 import { simulateReadBeforeReply, simulateTyping } from "./outbound-guard";
+
+// Coalesce rapid consecutive inbound messages from the same customer before
+// triggering an AI reply (e.g. "do u have hotbox" followed 300ms later by
+// "where is the shop"), preventing concurrent auto-replies from racing
+// AutoReplyLimiter and dropping one of the replies.
+const AI_COALESCE_MS = 650;
+const pendingAiBatches = new Map<
+  string,
+  {
+    bodies: string[];
+    timer: ReturnType<typeof setTimeout>;
+    resolvePrev: ((mergedBody: string | null) => void) | null;
+  }
+>();
+
+function coalesceInboundAiBody(key: string, body: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    const existing = pendingAiBatches.get(key);
+    if (existing) {
+      clearTimeout(existing.timer);
+      existing.bodies.push(body);
+      existing.resolvePrev?.(null);
+      existing.resolvePrev = resolve;
+      existing.timer = setTimeout(() => {
+        const entry = pendingAiBatches.get(key);
+        pendingAiBatches.delete(key);
+        resolve(entry ? entry.bodies.join("\n") : body);
+      }, AI_COALESCE_MS);
+      return;
+    }
+
+    const entry = {
+      bodies: [body],
+      resolvePrev: resolve as ((mergedBody: string | null) => void) | null,
+      timer: setTimeout(() => {
+        const cur = pendingAiBatches.get(key);
+        pendingAiBatches.delete(key);
+        resolve(cur ? cur.bodies.join("\n") : body);
+      }, AI_COALESCE_MS),
+    };
+    pendingAiBatches.set(key, entry);
+  });
+}
 
 // Group subject for the search index metadata -- was one D1 read per group message.
 const groupNameCache = new TtlCache<string | null>(5 * 60_000);
@@ -207,6 +250,8 @@ export async function processLiveMessage(
       let source = "Keyword auto-reply";
       let aiMediaAttachments: Array<{ mediaKey: string; caption?: string }> | undefined;
       if (!replyText) {
+        const coalescedBody = await coalesceInboundAiBody(`${ctx.sessionIdName}:${conversationId}`, parsed.body);
+        if (!coalescedBody) return;
         const aiResult = await maybeAiAutoReplyWithMedia(ctx.env, {
           waSessionId: ctx.sessionIdName,
           workspaceId: ctx.workspaceId,
@@ -214,7 +259,7 @@ export async function processLiveMessage(
           remoteJid: parsed.remoteJid,
           senderJid,
           isGroup,
-          body: parsed.body,
+          body: coalescedBody,
         });
         if (aiResult) {
           replyText = aiResult.text;
@@ -255,15 +300,15 @@ export async function processLiveMessage(
           }
         }
         if (aiMediaAttachments && aiMediaAttachments.length > 0) {
-          const b2 = createB2Storage(ctx.env);
+          const storage = createMediaStorage(ctx.env);
           for (const att of aiMediaAttachments) {
-            const obj = await b2.get(att.mediaKey).catch(() => null);
+            const obj = await storage.get(att.mediaKey).catch(() => null);
             if (!obj) continue;
             const bytes = new Uint8Array(await obj.arrayBuffer());
             const ct = obj.httpMetadata.contentType ?? "";
             const isImage = ct.startsWith("image/") || /\.(png|jpe?g|webp)$/i.test(att.mediaKey);
             const fileName = att.mediaKey.split("/").pop() || (isImage ? "qr.png" : "catalogue.pdf");
-            const buf = Buffer.from(bytes);
+            const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
             try {
               const mediaRes = isImage
                 ? await ctx.socket.sendMessage(parsed.remoteJid, {

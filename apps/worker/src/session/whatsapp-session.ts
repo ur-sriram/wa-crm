@@ -6,7 +6,7 @@ import QRCode from "qrcode";
 import { createDb,  and, eq, sql, messages, conversations, contacts, waSessions } from "@workspace/db";
 import type {Db} from "@workspace/db";
 import type { Env } from "../index";
-import { createB2Storage } from "../lib/b2-storage";
+import { createMediaStorage } from "../lib/media-storage";
 import { publicMessage, publicStatus } from "../errors";
 import { readJson } from "../json";
 import {
@@ -1244,7 +1244,7 @@ export class WhatsAppSession implements DurableObject {
         let content: any;
 
         if (body.mediaKey) {
-          const object = await createB2Storage(this.env).get(body.mediaKey);
+          const object = await createMediaStorage(this.env).get(body.mediaKey);
           if (!object) {
             return Response.json({ ok: false, error: "Template media not found in storage" }, { status: 404 });
           }

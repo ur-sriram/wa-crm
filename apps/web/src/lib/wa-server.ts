@@ -639,10 +639,17 @@ export async function proxyWorkspaceMedia(request: Request): Promise<Response> {
   }
 
   const etag = request.headers.get("If-None-Match")
-  const object = await createB2Storage(env).get(
-    key,
-    etag ? { onlyIf: { etagDoesNotMatch: etag.replace(/"/g, "") } } : undefined
+  const hasB2 = Boolean(
+    !env.B2_BUCKET.startsWith("REPLACE_WITH") &&
+      env.B2_KEY_ID &&
+      env.B2_APPLICATION_KEY
   )
+  const object = hasB2
+    ? await createB2Storage(env).get(
+        key,
+        etag ? { onlyIf: { etagDoesNotMatch: etag.replace(/"/g, "") } } : undefined
+      )
+    : null
   if (!object) {
     // Workspace media may fall back to the engine if stored locally by it;
     // user-avatars are stored exclusively by apps/web.

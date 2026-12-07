@@ -6,7 +6,7 @@ import { downloadMediaMessage  } from "@whiskeysockets/baileys";
 import type {WASocket} from "@whiskeysockets/baileys";
 import type { MediaMeta } from "@workspace/db";
 import type { Env } from "./index";
-import { createB2Storage } from "./lib/b2-storage";
+import { createMediaStorage } from "./lib/media-storage";
 import type { IncomingType } from "./db/sync";
 import { scopedLogger } from "./logger";
 
@@ -100,7 +100,7 @@ export async function downloadAndStoreMedia(
     const ext = extFor(mime, type);
     const mediaKey = `${workspaceId}/${waSessionId}/${waMessageId}.${ext}`;
 
-    await createB2Storage(env).put(mediaKey, buffer, { httpMetadata: { contentType: mime } });
+    await createMediaStorage(env).put(mediaKey, buffer, { httpMetadata: { contentType: mime } });
 
     return { mediaKey, mediaMime: mime, mediaMeta: extractMediaMeta(content, type) };
   } catch (err: any) {
@@ -129,7 +129,7 @@ export async function storeOutgoingMedia(
 ): Promise<{ mediaKey: string; mediaMime: string; mediaMeta: MediaMeta }> {
   const ext = extFor(mime, type);
   const mediaKey = `${workspaceId}/${waSessionId}/${waMessageId}.${ext}`;
-  await createB2Storage(env).put(mediaKey, buffer, { httpMetadata: { contentType: mime } });
+  await createMediaStorage(env).put(mediaKey, buffer, { httpMetadata: { contentType: mime } });
 
   const mediaMeta: MediaMeta =
     type === "document"
@@ -166,6 +166,6 @@ export async function storeLibraryMedia(
   const type = mediaTypeFromMime(mime);
   const ext = extFor(mime, type);
   const mediaKey = `${workspaceId}/templates/${crypto.randomUUID()}.${ext}`;
-  await createB2Storage(env).put(mediaKey, buffer, { httpMetadata: { contentType: mime } });
+  await createMediaStorage(env).put(mediaKey, buffer, { httpMetadata: { contentType: mime } });
   return { mediaKey, mediaMime: mime, mediaType: type };
 }
