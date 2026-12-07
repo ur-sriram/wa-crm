@@ -1,30 +1,12 @@
-import {
-  ImagesIcon,
-  FileTextIcon,
-  ReplyIcon,
-  SparklesIcon,
-  SlidersHorizontalIcon,
-  BookOpenIcon,
-  PlugIcon,
-  UserRoundCheckIcon,
-} from "lucide-react"
+import { ImagesIcon, ReplyIcon, SparklesIcon } from "lucide-react"
 import { cn } from "@workspace/ui/lib/utils"
 
-export type AgentSubView = "setup" | "knowledge" | "tools" | "escalations"
+export type AgentSubView = "setup"
 
 export type AutomationView =
   | { kind: "gallery" }
-  | { kind: "templates" }
   | { kind: "auto-reply" }
   | { kind: "agent"; tab: AgentSubView }
-
-const AGENT_ITEMS: { tab: AgentSubView; title: string; icon: React.ReactNode }[] =
-  [
-    { tab: "setup", title: "Setup", icon: <SlidersHorizontalIcon /> },
-    { tab: "knowledge", title: "Knowledge", icon: <BookOpenIcon /> },
-    { tab: "tools", title: "Tools", icon: <PlugIcon /> },
-    { tab: "escalations", title: "Escalations", icon: <UserRoundCheckIcon /> },
-  ]
 
 function NavItem({
   active,
@@ -68,7 +50,6 @@ export function AutomationNav({
   onSelect: (view: AutomationView) => void
 }) {
   const isAgent = view.kind === "agent"
-  const agentTab = isAgent ? view.tab : "setup"
 
   return (
     <nav className="flex w-full shrink-0 flex-col gap-3 rounded-2xl border border-border bg-background p-2 lg:sticky lg:top-0 lg:w-52 lg:gap-5">
@@ -81,14 +62,7 @@ export function AutomationNav({
           icon={<ImagesIcon />}
           onClick={() => onSelect({ kind: "gallery" })}
         >
-          Gallery
-        </NavItem>
-        <NavItem
-          active={view.kind === "templates"}
-          icon={<FileTextIcon />}
-          onClick={() => onSelect({ kind: "templates" })}
-        >
-          Templates
+          Media Gallery
         </NavItem>
       </div>
 
@@ -107,24 +81,10 @@ export function AutomationNav({
         <NavItem
           active={isAgent}
           icon={<SparklesIcon />}
-          onClick={() => onSelect({ kind: "agent", tab: agentTab })}
+          onClick={() => onSelect({ kind: "agent", tab: "setup" })}
         >
-          AI Agent
+          AI Agent Setup
         </NavItem>
-
-        <div className="ms-4 flex flex-col gap-0.5 border-s border-border ps-2 pb-1">
-          {AGENT_ITEMS.map((item) => (
-            <NavItem
-              key={item.tab}
-              active={isAgent && view.tab === item.tab}
-              icon={item.icon}
-              className="py-1"
-              onClick={() => onSelect({ kind: "agent", tab: item.tab })}
-            >
-              {item.title}
-            </NavItem>
-          ))}
-        </div>
       </div>
     </nav>
   )

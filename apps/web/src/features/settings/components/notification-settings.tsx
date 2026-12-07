@@ -1,14 +1,12 @@
 import { useEffect, useState } from "react"
-import { Badge } from "@workspace/ui/components/badge"
 import { Panel } from "@workspace/ui/components/panel"
 import { Switch } from "@workspace/ui/components/switch"
-import { BellIcon, Volume2Icon, MailIcon } from "lucide-react"
+import { BellIcon, Volume2Icon } from "lucide-react"
 import { toast } from "sonner"
 
 export interface NotificationPrefs {
   desktopEnabled: boolean
   soundEnabled: boolean
-  emailDigestEnabled: boolean
 }
 
 function Row({
@@ -117,19 +115,6 @@ export function NotificationSettings({
             onCheckedChange={(checked) => onChange({ soundEnabled: checked })}
           />
         }
-      />
-      <Row
-        icon={<MailIcon className="size-4" />}
-        title={
-          <span className="inline-flex items-center gap-2">
-            Email digest
-            <Badge variant="outline" className="text-[10px]">
-              Coming soon
-            </Badge>
-          </span>
-        }
-        description="A daily summary of unread conversations, sent to your email."
-        right={<Switch checked={false} disabled />}
       />
     </Panel>
   )

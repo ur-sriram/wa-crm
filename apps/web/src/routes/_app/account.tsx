@@ -3,6 +3,7 @@ import {
   useNavigate,
   useRouteContext,
 } from "@tanstack/react-router"
+import { requireRoutePermission, ROUTE_PERMISSIONS } from "@/lib/rbac"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import {
   Tabs,
@@ -36,6 +37,7 @@ const TABS = ["profile", "notifications", "workspaces"] as const
 
 export const Route = createFileRoute("/_app/account")({
   staticData: { title: "Account" },
+  beforeLoad: requireRoutePermission(ROUTE_PERMISSIONS.account),
   validateSearch: (
     search: Record<string, unknown>
   ): { tab?: (typeof TABS)[number] } => ({
@@ -108,7 +110,6 @@ function AccountPage() {
           ...(old ?? {
             desktopEnabled: false,
             soundEnabled: true,
-            emailDigestEnabled: false,
           }),
           ...patch,
         })
@@ -177,7 +178,6 @@ function AccountPage() {
                 notificationPrefsQuery.data ?? {
                   desktopEnabled: false,
                   soundEnabled: true,
-                  emailDigestEnabled: false,
                 }
               }
               onChange={(patch) => notificationPrefsMutation.mutate(patch)}

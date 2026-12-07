@@ -10,11 +10,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts"
-import {
-  formatMoney,
-  ORDER_STATUS_LABELS,
-  PAYMENT_STATUS_LABELS,
-} from "@workspace/db"
+import { formatMoney } from "@workspace/db"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import {
@@ -34,6 +30,7 @@ import {
   UsersIcon,
 } from "lucide-react"
 import { getDashboardOverviewFn } from "../hooks/use-dashboard"
+import { OrdersTable } from "@/features/orders/components/orders-table"
 
 export function DashboardOverview({ workspaceId }: { workspaceId: string }) {
   const [mounted, setMounted] = useState(false)
@@ -72,7 +69,7 @@ export function DashboardOverview({ workspaceId }: { workspaceId: string }) {
   const connectedCount = data.sessions.filter((s) => s.status === "connected").length
 
   return (
-    <div className="flex flex-1 flex-col gap-5 overflow-y-auto pb-6">
+    <div className="flex w-full flex-col gap-5 pb-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">{data.storeName}</h1>
@@ -246,51 +243,22 @@ export function DashboardOverview({ workspaceId }: { workspaceId: string }) {
         </Card>
       </div>
 
-      {/* Recent Orders */}
-      <Card>
+      {/* Full orders list — search, status filters, cursor pagination and
+          inline order details live in the shared orders table. */}
+      <Card className="w-full">
         <CardHeader className="flex flex-row items-center justify-between">
           <div>
-            <CardTitle className="text-sm font-semibold">Recent Orders</CardTitle>
-            <CardDescription>Click any order to manage billing, UPI QR, or tracking</CardDescription>
+            <CardTitle className="text-sm font-semibold">Orders</CardTitle>
+            <CardDescription>
+              Search and manage confirmed WhatsApp orders, payments and tracking
+            </CardDescription>
           </div>
           <Button variant="ghost" size="sm" nativeButton={false} render={<Link to="/orders" />}>
             All Orders
           </Button>
         </CardHeader>
-        <CardContent>
-          {data.recentOrders.length === 0 ? (
-            <p className="py-6 text-center text-xs text-muted-foreground">
-              No orders created yet. Confirmed WhatsApp orders appear here automatically.
-            </p>
-          ) : (
-            <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-              {data.recentOrders.map((ord) => (
-                <Link
-                  key={ord.id}
-                  to="/orders"
-                  search={{ orderId: ord.id }}
-                  className="flex items-center justify-between rounded-xl border border-border px-3 py-2.5 text-sm transition-colors hover:bg-muted/40"
-                >
-                  <div>
-                    <div className="font-mono text-xs font-semibold">{ord.orderNumber}</div>
-                    <div className="text-xs text-muted-foreground">{ord.customerName}</div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Badge variant="outline" className="text-[11px]">
-                      {(ORDER_STATUS_LABELS as Record<string, string>)[ord.status] ?? ord.status}
-                    </Badge>
-                    <Badge variant="secondary" className="text-[11px]">
-                      {(PAYMENT_STATUS_LABELS as Record<string, string>)[ord.paymentStatus] ??
-                        ord.paymentStatus}
-                    </Badge>
-                    <span className="font-semibold tabular-nums">
-                      {formatMoney(ord.totalCents, ord.currency)}
-                    </span>
-                  </div>
-                </Link>
-              ))}
-            </div>
-          )}
+        <CardContent className="px-3 pb-4 sm:px-6">
+          <OrdersTable workspaceId={workspaceId} />
         </CardContent>
       </Card>
     </div>

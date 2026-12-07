@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import type { KeyboardEvent } from "react"
-import { useQuery } from "@tanstack/react-query"
 import { Button } from "@workspace/ui/components/button"
 import { Textarea } from "@workspace/ui/components/textarea"
 import {
@@ -20,17 +19,9 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 import { EmojiPicker } from "./emoji-picker"
-import { TemplatePicker } from "./template-picker"
-import { TemplateSlashMenu } from "./template-slash-menu"
 import { MediaSendDialog } from "./media-send-dialog"
 import type { AttachmentType } from "./media-send-dialog"
 import { ShareExtrasDialog } from "./share-extras-dialog"
-import { getTemplates } from "@/features/templates/hooks/use-templates"
-import { resolveTemplate, contactTemplateVariables } from "@workspace/db"
-
-// /shortcut in the composer — the token has to start a word (start of
-// input or right after whitespace) so URLs and stray slashes don't open it.
-const SLASH_RE = /(^|\s)\/([a-zA-Z0-9_-]*)$/
 
 export function MessageComposer({
   disabled,
@@ -40,7 +31,6 @@ export function MessageComposer({
   onSendMediaKey,
   workspaceId,
   contact,
-  onSendTemplate,
   draftKey,
   onSendPoll,
   onSendLocation,
@@ -59,13 +49,14 @@ export function MessageComposer({
     text?: string
     mediaKey: string
   }) => Promise<unknown>
-  /** Templates button is only shown when both of these are supplied. */
   workspaceId?: string
   contact?: {
     name: string | null
     phoneNumber: string | null
     lifecycleStage: string | null
   } | null
+  /** Retained for callers that still wire a template send hook; the composer
+   * no longer exposes template picking, so this is intentionally unused. */
   onSendTemplate?: (opts: {
     templateId: string
     text?: string
@@ -98,9 +89,6 @@ export function MessageComposer({
   const [mediaDialogOpen, setMediaDialogOpen] = useState(false)
   const [shareDialogOpen, setShareDialogOpen] = useState(false)
   const [shareDialogTab, setShareDialogTab] = useState<"poll" | "location" | "contact">("poll")
-  const [sendingTemplate, setSendingTemplate] = useState(false)
-  const [slashIndex, setSlashIndex] = useState(0)
-  const [slashDismissed, setSlashDismissed] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   // Keep one draft per conversation: text typed into the composer while
@@ -121,59 +109,8 @@ export function MessageComposer({
       }
       activeDraftKey.current = draftKey
       setText(draftStore.current.get(draftKey) ?? "")
-      setSlashDismissed(true)
     }
   }, [draftKey])
-
-  // ── Slash-command template autocomplete ──
-  const slashMatch = useMemo(() => {
-    const m = SLASH_RE.exec(text)
-    if (!m) return null
-    return { tokenStart: m.index + m[1].length, raw: `/${m[2]}`, q: m[2] }
-  }, [text])
-
-  // When the token itself changes (typing) the menu reappears even after
-  // being dismissed with Escape once.
-  const slashToken = slashMatch ? slashMatch.raw : null
-  useEffect(() => {
-    setSlashDismissed(false)
-  }, [slashToken])
-
-  const slashOpen = slashMatch !== null && !slashDismissed
-
-  const { data: slashTemplates = [], isLoading: slashLoading } = useQuery({
-    queryKey: ["templates", workspaceId],
-    queryFn: () => getTemplates({ data: { workspaceId: workspaceId! } }),
-    enabled: Boolean(workspaceId) && slashOpen,
-    staleTime: 15_000,
-  })
-
-  const slashResults = useMemo(() => {
-    if (!slashMatch) return []
-    const q = slashMatch.q.toLowerCase()
-    return slashTemplates
-      .filter(
-        (t) =>
-          !q ||
-          t.name.toLowerCase().includes(q) ||
-          t.shortcut?.toLowerCase().includes(q)
-      )
-      .sort(
-        (a, b) =>
-          Number(!(a.shortcut ?? "").toLowerCase().startsWith(q)) -
-          Number(!(b.shortcut ?? "").toLowerCase().startsWith(q))
-      )
-      .slice(0, 8)
-  }, [slashTemplates, slashMatch])
-
-  useEffect(() => {
-    setSlashIndex(0)
-  }, [slashMatch, slashResults.length])
-
-  const vars = useMemo(
-    () => contactTemplateVariables(contact ?? null),
-    [contact]
-  )
 
   const placeholder = useMemo(() => {
     if (!contact?.name) return "Type a message…"
@@ -198,52 +135,9 @@ export function MessageComposer({
   }
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (slashOpen && slashResults.length > 0) {
-      if (e.key === "ArrowDown") {
-        e.preventDefault()
-        setSlashIndex((i) => Math.min(i + 1, slashResults.length - 1))
-        return
-      }
-      if (e.key === "ArrowUp") {
-        e.preventDefault()
-        setSlashIndex((i) => Math.max(i - 1, 0))
-        return
-      }
-      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
-        e.preventDefault()
-        pickSlash(slashIndex)
-        return
-      }
-      if (e.key === "Escape") {
-        e.preventDefault()
-        setSlashDismissed(true)
-        return
-      }
-    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault()
       submit()
-    }
-  }
-
-  // Removes the typed /token and either inserts the resolved text into the
-  // draft (text-only template) or sends immediately (template with an
-  // attachment), matching the TemplatePicker's behaviour.
-  function pickSlash(index: number) {
-    const item = slashResults[index]
-    if (!slashMatch) return
-    const resolved = resolveTemplate(item.body, vars)
-    const prefix = text.slice(0, slashMatch.tokenStart).replace(/\s+$/, "")
-    if (item.mediaKey) {
-      setText(prefix ? `${prefix}\n` : "")
-      sendMediaTemplate({
-        templateId: item.id,
-        text: resolved || undefined,
-        mediaKey: item.mediaKey,
-      })
-    } else {
-      setText(prefix ? `${prefix}\n${resolved}` : resolved)
-      requestAnimationFrame(() => textareaRef.current?.focus())
     }
   }
 
@@ -264,33 +158,6 @@ export function MessageComposer({
       const pos = start + emoji.length
       el.setSelectionRange(pos, pos)
     })
-  }
-
-  // A text-only template inserts into the draft (so it's still editable
-  // before sending); one with an attachment is a media message and gets
-  // sent right away, same as picking a file.
-  function insertTemplateText(resolved: string) {
-    const el = textareaRef.current
-    setText((t) =>
-      t.trim() ? `${t}${t.endsWith("\n") ? "" : "\n"}${resolved}` : resolved
-    )
-    requestAnimationFrame(() => el?.focus())
-  }
-
-  async function sendMediaTemplate(opts: {
-    templateId: string
-    text?: string
-    mediaKey: string
-  }) {
-    if (!onSendTemplate) return
-    setSendingTemplate(true)
-    try {
-      await onSendTemplate(opts)
-    } catch (err: any) {
-      toast.error(err?.message ?? "Template failed to send.")
-    } finally {
-      setSendingTemplate(false)
-    }
   }
 
   async function handleSendFile(
@@ -326,16 +193,6 @@ export function MessageComposer({
         </div>
       ) : (
         <div className="relative">
-          {slashOpen && (
-            <TemplateSlashMenu
-              items={slashResults}
-              highlighted={slashIndex}
-              loading={slashLoading}
-              onHighlight={setSlashIndex}
-              onPick={pickSlash}
-            />
-          )}
-
           <div className="flex items-end gap-1 rounded-3xl border border-border bg-background p-1.5 shadow-sm transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30">
             <Button
               variant="ghost"
@@ -410,15 +267,6 @@ export function MessageComposer({
             />
             <div className="flex shrink-0 items-center">
               <EmojiPicker onPick={insertEmoji} />
-              {workspaceId && onSendTemplate && (
-                <TemplatePicker
-                  workspaceId={workspaceId}
-                  contact={contact ?? null}
-                  disabled={sendingTemplate}
-                  onInsertText={insertTemplateText}
-                  onSendMediaTemplate={sendMediaTemplate}
-                />
-              )}
               <Button
                 size="icon"
                 className="mr-0.5 mb-0.5 shrink-0"
@@ -438,11 +286,6 @@ export function MessageComposer({
 
           <div className="mt-1 flex items-center justify-between px-2 text-[10px] text-muted-foreground">
             <span>Enter to send · Shift+Enter for a new line</span>
-            {slashOpen && slashResults.length > 0 && (
-              <span className="font-medium text-primary">
-                Select with ↑↓ and Enter
-              </span>
-            )}
           </div>
         </div>
       )}

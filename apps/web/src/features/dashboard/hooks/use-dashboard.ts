@@ -5,7 +5,6 @@ import {
   asc,
   commerceSettings,
   createDb,
-  desc,
   eq,
   gte,
   orders,
@@ -15,7 +14,6 @@ import {
 } from "@workspace/db"
 import { requirePermission } from "@/lib/auth"
 import { COUNTER, countOf, readCounts } from "@/lib/counts"
-import { toEpochSeconds } from "@/lib/dates"
 import { withSafeErrors } from "@/lib/errors"
 
 function getDb() {
@@ -53,16 +51,6 @@ export interface DashboardOverviewDto {
     lowStockThreshold: number
     priceCents: number
   }>
-  recentOrders: Array<{
-    id: string
-    orderNumber: string
-    customerName: string
-    status: string
-    paymentStatus: string
-    totalCents: number
-    currency: string
-    createdAt: number
-  }>
   sessions: Array<{
     id: string
     label: string
@@ -93,7 +81,7 @@ export const getDashboardOverviewFn = createServerFn()
       const startOfToday = new Date()
       startOfToday.setUTCHours(0, 0, 0, 0)
 
-      const [settingsRow, dailyRows, revRow, lowStockRows, recentRows, sessionRows] =
+      const [settingsRow, dailyRows, revRow, lowStockRows, sessionRows] =
         await Promise.all([
           db
             .select({
@@ -145,22 +133,6 @@ export const getDashboardOverviewFn = createServerFn()
             .all(),
           db
             .select({
-              id: orders.id,
-              orderNumber: orders.orderNumber,
-              customerName: orders.customerNameSnapshot,
-              status: orders.status,
-              paymentStatus: orders.paymentStatus,
-              totalCents: orders.totalCents,
-              currency: orders.currency,
-              createdAt: orders.createdAt,
-            })
-            .from(orders)
-            .where(eq(orders.workspaceId, data.workspaceId))
-            .orderBy(desc(orders.createdAt), desc(orders.id))
-            .limit(8)
-            .all(),
-          db
-            .select({
               id: waSessions.id,
               label: waSessions.label,
               status: waSessions.status,
@@ -204,10 +176,6 @@ export const getDashboardOverviewFn = createServerFn()
         todayRevenueCents: todayHit ? Number(todayHit.paidCents) : 0,
         dailySeries,
         lowStockItems: lowStockRows,
-        recentOrders: recentRows.map((r) => ({
-          ...r,
-          createdAt: toEpochSeconds(r.createdAt) ?? 0,
-        })),
         sessions: sessionRows,
       }
 

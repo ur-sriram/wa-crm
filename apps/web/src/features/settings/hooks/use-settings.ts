@@ -176,9 +176,7 @@ export const uploadProfileImage = createServerFn({ method: "POST" })
 
 // ── Notification preferences ──
 // Per-user, not workspace-scoped: desktop alerts and sound are a personal
-// browser setting, so one row per user is enough. emailDigestEnabled is
-// stored for a future digest email (Resend is already wired for invites)
-// but nothing sends on it yet.
+// browser setting, so one row per user is enough.
 export const getNotificationPreferences = createServerFn().handler(
   withSafeErrors(async () => {
     const sessionUser = await requireSessionUser()
@@ -192,7 +190,6 @@ export const getNotificationPreferences = createServerFn().handler(
     return {
       desktopEnabled: row?.desktopEnabled ?? false,
       soundEnabled: row?.soundEnabled ?? true,
-      emailDigestEnabled: row?.emailDigestEnabled ?? false,
     }
   })
 )
@@ -202,7 +199,6 @@ export const updateNotificationPreferences = createServerFn({ method: "POST" })
     (data: {
       desktopEnabled?: boolean
       soundEnabled?: boolean
-      emailDigestEnabled?: boolean
     }) => data
   )
   .handler(
@@ -225,7 +221,6 @@ export const updateNotificationPreferences = createServerFn({ method: "POST" })
           userId: sessionUser.id,
           desktopEnabled: data.desktopEnabled ?? false,
           soundEnabled: data.soundEnabled ?? true,
-          emailDigestEnabled: data.emailDigestEnabled ?? false,
         })
       }
 

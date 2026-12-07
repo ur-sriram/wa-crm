@@ -123,7 +123,10 @@ const updateSchema = z.object({
   deliveryFeeCents: z.number().int().min(0),
   freeDeliveryThresholdCents: z.number().int().min(0),
   freeDeliveryStates: z.array(z.string().trim().min(1)),
-  catalogueMediaKey: z.string().trim().max(400),
+  // Optional so a settings save that doesn't manage the catalogue PDF (the
+  // picker was removed from this panel) cannot accidentally clear the stored
+  // key that WhatsApp `get_catalogue` still sends.
+  catalogueMediaKey: z.string().trim().max(400).optional(),
   catalogueTextIntro: z.string().trim().max(1000),
   reservationTtlMinutes: z.number().int().min(5).max(1440),
   autoCancelAllowedStages: z.array(z.string()),
@@ -146,6 +149,15 @@ export const updateCommerceSettingsFn = createServerFn({ method: "POST" })
       const db = getDb()
       const now = new Date()
 
+      // Never overwrite the catalogue PDF reference unless a caller explicitly
+      // supplies a new key. This keeps `get_catalogue` working after the
+      // Media Gallery picker was removed from Commerce settings.
+      const existing = await db
+        .select({ catalogueMediaKey: commerceSettings.catalogueMediaKey })
+        .from(commerceSettings)
+        .where(eq(commerceSettings.workspaceId, data.workspaceId))
+        .get()
+
       const values = {
         workspaceId: data.workspaceId,
         storeName: data.storeName,
@@ -161,7 +173,7 @@ export const updateCommerceSettingsFn = createServerFn({ method: "POST" })
         deliveryFeeCents: data.deliveryFeeCents,
         freeDeliveryThresholdCents: data.freeDeliveryThresholdCents,
         freeDeliveryStatesJson: data.freeDeliveryStates,
-        catalogueMediaKey: data.catalogueMediaKey || null,
+        catalogueMediaKey: data.catalogueMediaKey?.trim() || existing?.catalogueMediaKey || null,
         catalogueTextIntro: data.catalogueTextIntro || null,
         reservationTtlMinutes: data.reservationTtlMinutes,
         autoCancelAllowedStagesJson: data.autoCancelAllowedStages,
