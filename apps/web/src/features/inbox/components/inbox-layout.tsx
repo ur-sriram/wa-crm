@@ -8,7 +8,7 @@ import {
 } from "@workspace/ui/components/empty"
 import { cn } from "@workspace/ui/lib/utils"
 import { useEffect, useState } from "react"
-import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { ConversationList } from "./conversation-list"
 import type { ConversationCounts } from "./conversation-list"
@@ -28,9 +28,24 @@ import { useSendContactCard } from "../hooks/use-send-contact"
 import { usePresence } from "../hooks/use-presence"
 import { useConversationActions } from "../hooks/use-conversation-actions"
 import { useChatModify } from "../hooks/use-chat-modify"
-import { createDealFromConversation } from "@/features/pipeline/hooks/use-pipeline"
+import {
+  createManualTicket,
+  getConversationTicket,
+  updateTicketStatus,
+} from "@/features/pipeline/hooks/use-pipeline"
+import type { TicketStatus } from "@/features/pipeline/lib/ticket-board"
+import {
+  conversationTicketKey,
+  TICKET_COLUMNS,
+} from "@/features/pipeline/lib/ticket-board"
 import { Button } from "@workspace/ui/components/button"
 import { Badge } from "@workspace/ui/components/badge"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@workspace/ui/components/dropdown-menu"
 import {
   PinIcon,
   PinOffIcon,
@@ -43,6 +58,8 @@ import {
   ArchiveRestoreIcon,
   BellIcon,
   BellOffIcon,
+  PauseIcon,
+  ChevronDownIcon,
 } from "lucide-react"
 import type { MediaMeta } from "@workspace/db"
 
@@ -236,19 +253,53 @@ export function InboxLayout({
 
   const queryClient = useQueryClient()
 
-  const convertToDeal = useMutation({
+  // No polling: the ticket query is invalidated by the ticket-update
+  // WebSocket event (see realtime/lib/apply-event.ts) and by our own mutations.
+  const ticketQuery = useQuery({
+    queryKey: conversationTicketKey(workspaceId, selectedConversationId),
+    queryFn: () =>
+      getConversationTicket({
+        data: { workspaceId, conversationId: selectedConversationId! },
+      }),
+    enabled: !!selectedConversationId,
+    staleTime: 15_000,
+  })
+  const ticket = ticketQuery.data
+  const ticketIsActive =
+    ticket?.status === "issue" || ticket?.status === "progress"
+
+  const statusMutation = useMutation({
+    mutationFn: (status: TicketStatus) =>
+      updateTicketStatus({
+        data: { workspaceId, ticketId: ticket!.id, status },
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["pipeline", workspaceId] })
+      queryClient.invalidateQueries({ queryKey: ["ticket-counts", workspaceId] })
+      queryClient.invalidateQueries({
+        queryKey: conversationTicketKey(workspaceId, selectedConversationId),
+      })
+      toast.success("Ticket status updated")
+    },
+  })
+
+  const raiseTicket = useMutation({
     mutationFn: (conversationId: string) =>
-      createDealFromConversation({ data: { workspaceId, conversationId } }),
+      createManualTicket({ data: { workspaceId, conversationId } }),
     onSuccess: (res) => {
       if (res.ok) {
         queryClient.invalidateQueries({ queryKey: ["pipeline", workspaceId] })
-        toast.success("Deal created — added to the first pipeline stage")
-      } else if (res.reason === "already_deal") {
-        toast.info("This contact already has a deal in the pipeline")
-      } else if (res.reason === "group") {
-        toast.error("Only direct conversations can be converted to a deal")
+        queryClient.invalidateQueries({ queryKey: ["ticket-counts", workspaceId] })
+        queryClient.invalidateQueries({
+          queryKey: conversationTicketKey(workspaceId, selectedConversationId),
+        })
+        toast.success(
+          `Support ticket ${res.ticket.ticketNumber ?? "raised"} added to Issue`
+        )
+      } else if (res.reason === "already_ticket") {
+        toast.info("This chat already has an active support ticket")
       } else {
-        toast.error("Couldn't create the deal. Please try again.")
+        toast.error("Couldn't raise a support ticket. Please try again.")
       }
     },
   })
@@ -410,15 +461,48 @@ export function InboxLayout({
                 {selected.archived ? <ArchiveRestoreIcon /> : <ArchiveIcon />}
               </Button>
               <InboxSearch workspaceId={workspaceId} />
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() =>
-                  handleSetStatus(selected.id, isResolved ? "open" : "resolved")
-                }
-              >
-                {isResolved ? "Reopen" : "Mark resolved"}
-              </Button>
+              {ticket && (
+                <div className="flex items-center gap-1.5">
+                  <Badge variant="outline" className="font-mono text-[10px]">
+                    {ticket.ticketNumber ?? ticket.id.slice(0, 8)}
+                  </Badge>
+                  {ticketIsActive && (
+                    <Badge variant="secondary" className="gap-1 text-[10px]">
+                      <PauseIcon className="size-3" /> AI paused
+                    </Badge>
+                  )}
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="gap-1.5"
+                          disabled={statusMutation.isPending}
+                        />
+                      }
+                    >
+                      {TICKET_COLUMNS.find((c) => c.status === ticket.status)
+                        ?.label ?? ticket.status}
+                      <ChevronDownIcon className="size-3.5" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      {TICKET_COLUMNS.map((column) => (
+                        <DropdownMenuItem
+                          key={column.status}
+                          disabled={
+                            column.status === ticket.status ||
+                            statusMutation.isPending
+                          }
+                          onClick={() => statusMutation.mutate(column.status)}
+                        >
+                          {column.label}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              )}
               <Button
                 variant="ghost"
                 size="icon"
@@ -503,12 +587,12 @@ export function InboxLayout({
           <ContactInfoPanel
             conversation={selected}
             workspaceId={workspaceId}
-            onConvertToDeal={
+            onRaiseTicket={
               selected.kind === "direct"
-                ? () => convertToDeal.mutate(selected.id)
+                ? () => raiseTicket.mutate(selected.id)
                 : undefined
             }
-            convertingToDeal={convertToDeal.isPending}
+            raisingTicket={raiseTicket.isPending}
           />
         </div>
       )}

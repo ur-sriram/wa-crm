@@ -36,7 +36,7 @@ import {
   PinIcon,
   StickyNoteIcon,
   UsersIcon,
-  TrendingUpIcon,
+  LifeBuoyIcon,
   ExternalLinkIcon,
   Loader2Icon,
   RefreshCwIcon,
@@ -127,13 +127,13 @@ const DISAPPEARING_LABELS: Record<string, string> = {
 export function ContactInfoPanel({
   conversation,
   workspaceId,
-  onConvertToDeal,
-  convertingToDeal,
+  onRaiseTicket,
+  raisingTicket,
 }: {
   conversation: ConversationContactInfo
   workspaceId: string
-  onConvertToDeal?: () => void
-  convertingToDeal?: boolean
+  onRaiseTicket?: () => void
+  raisingTicket?: boolean
 }) {
   const queryClient = useQueryClient()
   const [name, setName] = useState(conversation.contactName ?? "")
@@ -777,20 +777,20 @@ export function ContactInfoPanel({
 
       <Separator />
 
-      {onConvertToDeal && (
+      {onRaiseTicket && (
         <Button
           variant="outline"
           size="sm"
           className="gap-2"
-          onClick={onConvertToDeal}
-          disabled={convertingToDeal}
+          onClick={onRaiseTicket}
+          disabled={raisingTicket}
         >
-          {convertingToDeal ? (
+          {raisingTicket ? (
             <Loader2Icon className="size-4 animate-spin" />
           ) : (
-            <TrendingUpIcon className="size-4" />
+            <LifeBuoyIcon className="size-4" />
           )}
-          Convert to deal
+          Raise support ticket
         </Button>
       )}
 

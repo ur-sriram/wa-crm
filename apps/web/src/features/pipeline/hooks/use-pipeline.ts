@@ -1,346 +1,389 @@
 import { createServerFn } from "@tanstack/react-start"
-import { requirePermission, requireCurrentPermission } from "@/lib/auth"
 import { env } from "cloudflare:workers"
 import {
   createDb,
   eq,
   and,
-  asc,
+  desc,
   sql,
-  pipelineStages,
-  deals,
-  contacts,
+  inArray,
+  agentEscalations,
   conversations,
+  contacts,
+  waSessions,
 } from "@workspace/db"
+import {
+  requirePermission,
+  requireAnyPermission,
+  requireCurrentWorkspaceId,
+} from "@/lib/auth"
 import { withSafeErrors } from "@/lib/errors"
-import { cursorLimit, decodeCursor, toCursorPage } from "@/lib/cursor"
+import { cursorLimit, decodeCursor, epochOf, toCursorPage } from "@/lib/cursor"
 import { COUNTER, countOf, readCounts } from "@/lib/counts"
+import { assertOneOf, assertShortText } from "@/lib/validate"
+import { readEngineJson } from "@/lib/wa-engine"
+import type { TicketCardData, TicketStatus } from "../lib/ticket-board"
+import {
+  TICKET_STATUSES,
+  makeTicketNumber,
+  normalizeTicketRow,
+} from "../lib/ticket-board"
 
 function getDb() {
   return createDb(env.DB)
 }
 
-const DEFAULT_STAGES = [
-  { name: "New Lead", color: "#6366f1" },
-  { name: "Contacted", color: "#3b82f6" },
-  { name: "Qualified", color: "#8b5cf6" },
-  { name: "Won", color: "#22c55e" },
-  { name: "Lost", color: "#ef4444" },
-]
-
-async function ensureStages(workspaceId: string) {
-  const db = getDb()
-  const existing = await db
-    .select({ id: pipelineStages.id })
-    .from(pipelineStages)
-    .where(eq(pipelineStages.workspaceId, workspaceId))
-    .all()
-  if (existing.length > 0) return
-
-  // One batch instead of one round trip per stage.
-  const statements = DEFAULT_STAGES.map((stage, i) =>
-    db.insert(pipelineStages).values({ workspaceId, position: i, ...stage })
-  )
-  await db.batch(statements as [typeof statements[number], ...typeof statements[number][]])
+/** Reads need view access; an owner of manage_tickets can also see the board. */
+async function requireBoardAccess(workspaceId: string) {
+  const current = await requireCurrentWorkspaceId()
+  if (current !== workspaceId) throw new Error("Unauthorized")
+  await requireAnyPermission(workspaceId, ["view_pipeline", "manage_tickets"])
+  return current
 }
 
-/** The stage and the contact must both belong to the caller's workspace --
- *  otherwise a client could plant a deal against another tenant's ids. */
-async function assertDealRefs(
+/** Moving/raising tickets is a write: manage_tickets only. */
+async function requireTicketWriteAccess(workspaceId: string) {
+  const current = await requireCurrentWorkspaceId()
+  if (current !== workspaceId) throw new Error("Unauthorized")
+  await requirePermission(workspaceId, "manage_tickets")
+  return current
+}
+
+const TICKETS_PER_COLUMN = 25
+
+const ticketSelect = {
+  id: agentEscalations.id,
+  ticketNumber: agentEscalations.ticketNumber,
+  conversationId: agentEscalations.conversationId,
+  customerName: agentEscalations.customerName,
+  customerPhone: agentEscalations.customerPhone,
+  reason: agentEscalations.reason,
+  summary: agentEscalations.summary,
+  status: agentEscalations.status,
+  createdAt: agentEscalations.createdAt,
+  updatedAt: agentEscalations.updatedAt,
+}
+
+function searchWhere(q: string) {
+  if (!q) return undefined
+  const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`
+  return sql`(${agentEscalations.ticketNumber} LIKE ${like} ESCAPE '\\' OR ${agentEscalations.customerName} LIKE ${like} ESCAPE '\\' OR ${agentEscalations.customerPhone} LIKE ${like} ESCAPE '\\' OR ${agentEscalations.summary} LIKE ${like} ESCAPE '\\' OR ${agentEscalations.reason} LIKE ${like} ESCAPE '\\')`
+}
+
+/** Keyset seek on agent_escalations_board_idx (workspace_id, status,
+ *  created_at DESC, id DESC). The residual search filter never turns it into
+ *  an unbounded scan. */
+function stageTicketsQuery(
   db: ReturnType<typeof getDb>,
   workspaceId: string,
-  stageId: string,
-  contactId: string
-) {
-  const [stage, contact] = await Promise.all([
-    db
-      .select({ id: pipelineStages.id })
-      .from(pipelineStages)
-      .where(and(eq(pipelineStages.id, stageId), eq(pipelineStages.workspaceId, workspaceId)))
-      .get(),
-    db
-      .select({ id: contacts.id })
-      .from(contacts)
-      .where(and(eq(contacts.id, contactId), eq(contacts.workspaceId, workspaceId)))
-      .get(),
-  ])
-  if (!stage) throw new Error("Stage not found.")
-  if (!contact) throw new Error("Contact not found.")
-}
-
-const DEALS_PER_COLUMN = 50
-
-const dealSelect = {
-  id: deals.id,
-  title: deals.title,
-  valueCents: deals.valueCents,
-  currency: deals.currency,
-  stageId: deals.stageId,
-  position: deals.position,
-  contactId: deals.contactId,
-  contactName: contacts.name,
-  contactPhone: contacts.phoneNumber,
-  contactAvatar: contacts.avatarUrl,
-  lastContactedAt: contacts.lastContactedAt,
-}
-
-function stageDealsQuery(
-  db: ReturnType<typeof getDb>,
-  workspaceId: string,
-  stageId: string,
+  status: TicketStatus,
   cursor: readonly [number, string] | null,
+  q: string,
   limit: number
 ) {
   return db
-    .select(dealSelect)
-    .from(deals)
-    // Join pinned to the workspace so a deal referencing another tenant's
-    // contact can never surface that tenant's name/phone/avatar.
-    .leftJoin(contacts, and(eq(deals.contactId, contacts.id), eq(contacts.workspaceId, workspaceId)))
+    .select(ticketSelect)
+    .from(agentEscalations)
     .where(
       and(
-        eq(deals.stageId, stageId),
-        eq(deals.workspaceId, workspaceId),
-        cursor ? sql`(${deals.position}, ${deals.id}) > (${cursor[0]}, ${cursor[1]})` : undefined
+        eq(agentEscalations.workspaceId, workspaceId),
+        eq(agentEscalations.status, status),
+        searchWhere(q),
+        cursor
+          ? sql`(${agentEscalations.createdAt}, ${agentEscalations.id}) < (${cursor[0]}, ${cursor[1]})`
+          : undefined
       )
     )
-    .orderBy(asc(deals.position), asc(deals.id))
+    .orderBy(desc(agentEscalations.createdAt), desc(agentEscalations.id))
     .limit(limit + 1)
 }
 
+function counterForStatus(status: TicketStatus) {
+  return status === "issue"
+    ? COUNTER.ticketsIssue
+    : status === "progress"
+      ? COUNTER.ticketsProgress
+      : COUNTER.ticketsCompleted
+}
+
+/** Best-effort DO broadcast so other open tabs (and the sidebar bubble) stay
+ *  live. The engine already exposes POST /session/:id/broadcast-event, which
+ *  fans the event out over every workspace WebSocket; failure must never make
+ *  a successful status change look like it failed. */
+async function broadcastTicketUpdate(
+  workspaceId: string,
+  conversationId: string | null,
+  ticketId: string,
+  status: TicketStatus
+) {
+  try {
+    const db = getDb()
+    const session = conversationId
+      ? await db
+          .select({ id: conversations.waSessionId })
+          .from(conversations)
+          .where(
+            and(eq(conversations.id, conversationId), eq(conversations.workspaceId, workspaceId))
+          )
+          .get()
+      : undefined
+    const target =
+      session ??
+      (await db
+        .select({ id: waSessions.id })
+        .from(waSessions)
+        .where(eq(waSessions.workspaceId, workspaceId))
+        .limit(1)
+        .get())
+    if (!target) return
+
+    await readEngineJson(
+      `/session/${encodeURIComponent(target.id)}/broadcast-event`,
+      workspaceId,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "ticket-update",
+          ticketId,
+          conversationId: conversationId ?? "",
+          status,
+          workspaceId,
+        }),
+      }
+    )
+  } catch {
+    // Realtime is a convenience, not the source of truth -- the caller's own
+    // query invalidation still updates this tab.
+  }
+}
+
 /**
- * Board: stages + the first DEALS_PER_COLUMN deals of each column (one
- * indexed seek per stage on deals_stage_position_idx, all in one batch) +
- * per-column totals. Further cards load per column via getStageDeals.
+ * The whole board in one round trip: first page of each of the three fixed
+ * columns (one indexed seek each, batched) plus exact column/pending totals
+ * from trigger-maintained entity_counts -- never count(*).
  */
-export const getPipeline = createServerFn()
-  .validator((data: { workspaceId: string }) => data)
+export const getTicketsBoard = createServerFn()
+  .validator((data: { workspaceId: string; query?: string }) => data)
   .handler(
     withSafeErrors(async ({ data }) => {
-      await ensureStages(data.workspaceId)
+      const ws = await requireBoardAccess(data.workspaceId)
+      const q = (data.query ?? "").trim().slice(0, 100)
       const db = getDb()
 
-      const stages = await db
-        .select()
-        .from(pipelineStages)
-        .where(eq(pipelineStages.workspaceId, data.workspaceId))
-        .orderBy(asc(pipelineStages.position))
-        .all()
-      if (stages.length === 0) return { stages: [], deals: [] }
-
-      // Column totals (count + value) are trigger-maintained counters: one
-      // primary-key read per stage instead of aggregating every deal.
-      const [perStage, counts] = await Promise.all([
+      const [pages, counts] = await Promise.all([
         db.batch(
-          stages.map((st) => stageDealsQuery(db, data.workspaceId, st.id, null, DEALS_PER_COLUMN)) as [
-            ReturnType<typeof stageDealsQuery>,
-            ...ReturnType<typeof stageDealsQuery>[],
+          TICKET_STATUSES.map((status) =>
+            stageTicketsQuery(db, ws, status, null, q, TICKETS_PER_COLUMN)
+          ) as [
+            ReturnType<typeof stageTicketsQuery>,
+            ...ReturnType<typeof stageTicketsQuery>[],
           ]
         ),
-        readCounts(
-          db,
-          stages.map((st) => st.id),
-          [COUNTER.deals, COUNTER.dealsValue]
-        ),
+        readCounts(db, [ws], [
+          COUNTER.ticketsPending,
+          COUNTER.ticketsIssue,
+          COUNTER.ticketsProgress,
+          COUNTER.ticketsCompleted,
+        ]),
       ])
 
-      const dealRows: (typeof perStage)[number] = []
-      const stagesOut = stages.map((st, i) => {
-        const page = toCursorPage(perStage[i], DEALS_PER_COLUMN, (d) => [d.position, d.id])
-        dealRows.push(...page.items)
+      const tickets: TicketCardData[] = []
+      const columns = TICKET_STATUSES.map((status, i) => {
+        const page = toCursorPage(pages[i], TICKETS_PER_COLUMN, (t) => [epochOf(t.createdAt), t.id])
+        tickets.push(...page.items.map(normalizeTicketRow))
         return {
-          ...st,
-          dealCount: countOf(counts, st.id, COUNTER.deals),
-          valueCents: countOf(counts, st.id, COUNTER.dealsValue),
+          status,
+          total: countOf(counts, ws, counterForStatus(status)),
+          hasMore: page.hasMore,
           nextCursor: page.nextCursor,
         }
       })
-      return { stages: stagesOut, deals: dealRows }
+      return {
+        tickets,
+        columns,
+        pending: countOf(counts, ws, COUNTER.ticketsPending),
+        query: q,
+      }
     })
   )
 
-/** "Load more" for one board column, keyset on (position, id). */
-export const getStageDeals = createServerFn()
-  .validator(
-    (data: { workspaceId: string; stageId: string; cursor: string; limit?: number }) => data
-  )
-  .handler(
-    withSafeErrors(async ({ data }) => {
-      const db = getDb()
-      const limit = cursorLimit(data.limit, DEALS_PER_COLUMN)
-      const cursor = decodeCursor(data.cursor, ["n", "s"] as const)
-      const rows = await stageDealsQuery(db, data.workspaceId, data.stageId, cursor, limit).all()
-      return toCursorPage(rows, limit, (d) => [d.position, d.id])
-    })
-  )
-
-export const createDeal = createServerFn({ method: "POST" })
+/** "Load more" for one column, keyset on (created_at, id). */
+export const getStageTickets = createServerFn()
   .validator(
     (data: {
       workspaceId: string
-      stageId: string
-      contactId: string
-      title: string
-      valueCents?: number
+      status: TicketStatus
+      cursor: string
+      query?: string
+      limit?: number
     }) => data
   )
   .handler(
     withSafeErrors(async ({ data }) => {
-      await requirePermission(data.workspaceId, "manage_contacts")
+      const ws = await requireBoardAccess(data.workspaceId)
+      assertOneOf(data.status, TICKET_STATUSES, "status")
       const db = getDb()
-      await assertDealRefs(db, data.workspaceId, data.stageId, data.contactId)
-      const deal = await db
-        .insert(deals)
+      const limit = cursorLimit(data.limit, TICKETS_PER_COLUMN)
+      const cursor = decodeCursor(data.cursor, ["n", "s"] as const)
+      const q = (data.query ?? "").trim().slice(0, 100)
+      const rows = await stageTicketsQuery(db, ws, data.status, cursor, q, limit).all()
+      const page = toCursorPage(rows, limit, (t) => [epochOf(t.createdAt), t.id])
+      return { ...page, items: page.items.map(normalizeTicketRow) }
+    })
+  )
+
+/** Status change from the Kanban drag/drop, the card menu or the inbox header. */
+export const updateTicketStatus = createServerFn({ method: "POST" })
+  .validator(
+    (data: { workspaceId: string; ticketId: string; status: TicketStatus }) => data
+  )
+  .handler(
+    withSafeErrors(async ({ data }) => {
+      const ws = await requireTicketWriteAccess(data.workspaceId)
+      assertOneOf(data.status, TICKET_STATUSES, "status")
+      const db = getDb()
+      const existing = await db
+        .select({ id: agentEscalations.id, conversationId: agentEscalations.conversationId })
+        .from(agentEscalations)
+        .where(and(eq(agentEscalations.id, data.ticketId), eq(agentEscalations.workspaceId, ws)))
+        .get()
+      if (!existing) throw new Error("Ticket not found.")
+
+      await db
+        .update(agentEscalations)
+        .set({
+          status: data.status,
+          updatedAt: new Date(),
+          resolvedAt: data.status === "completed" ? new Date() : null,
+        })
+        .where(and(eq(agentEscalations.id, data.ticketId), eq(agentEscalations.workspaceId, ws)))
+
+      await broadcastTicketUpdate(ws, existing.conversationId, data.ticketId, data.status)
+      return { ok: true as const, ticketId: data.ticketId, status: data.status }
+    }, "Couldn't update the ticket. Please try again.")
+  )
+
+/** Manual escalation from the inbox's contact panel (or a fresh board card).
+ *  Active tickets are deduplicated per conversation, same as the worker's
+ *  automatic escalation path. */
+export const createManualTicket = createServerFn({ method: "POST" })
+  .validator(
+    (data: {
+      workspaceId: string
+      conversationId?: string | null
+      customerName?: string | null
+      customerPhone?: string | null
+      summary?: string | null
+    }) => data
+  )
+  .handler(
+    withSafeErrors(async ({ data }) => {
+      const ws = await requireTicketWriteAccess(data.workspaceId)
+      const name = data.customerName ?? null
+      const phone = data.customerPhone ?? null
+      const summary = data.summary ?? null
+      if (name !== null) assertShortText(name, "customer name", 120)
+      if (phone !== null) assertShortText(phone, "customer phone", 40)
+      if (summary !== null) assertShortText(summary, "summary", 2000)
+
+      const db = getDb()
+      let conv: { contactId: string | null; contactName: string | null; contactPhone: string | null } | undefined
+      if (data.conversationId) {
+        conv = await db
+          .select({
+            contactId: conversations.contactId,
+            contactName: contacts.name,
+            contactPhone: contacts.phoneNumber,
+          })
+          .from(conversations)
+          .leftJoin(
+            contacts,
+            and(eq(conversations.contactId, contacts.id), eq(contacts.workspaceId, ws))
+          )
+          .where(
+            and(eq(conversations.id, data.conversationId), eq(conversations.workspaceId, ws))
+          )
+          .get()
+        if (!conv) return { ok: false as const, reason: "not_found" as const }
+
+        const active = await db
+          .select({ id: agentEscalations.id, ticketNumber: agentEscalations.ticketNumber })
+          .from(agentEscalations)
+          .where(
+            and(
+              eq(agentEscalations.workspaceId, ws),
+              eq(agentEscalations.conversationId, data.conversationId),
+              inArray(agentEscalations.status, ["issue", "progress"])
+            )
+          )
+          .limit(1)
+          .get()
+        if (active)
+          return {
+            ok: false as const,
+            reason: "already_ticket" as const,
+            ticketNumber: active.ticketNumber,
+          }
+      }
+
+      const created = await db
+        .insert(agentEscalations)
         .values({
-          workspaceId: data.workspaceId,
-          stageId: data.stageId,
-          contactId: data.contactId,
-          title: data.title,
-          valueCents: data.valueCents ?? 0,
-          position: Date.now(), // new cards land at the end; drag reorders explicitly
+          workspaceId: ws,
+          ticketNumber: makeTicketNumber(new Date(), Math.random()),
+          conversationId: data.conversationId ?? null,
+          contactId: conv?.contactId ?? null,
+          customerName: name ?? conv?.contactName ?? null,
+          customerPhone: phone ?? conv?.contactPhone ?? null,
+          reason: "manual",
+          summary,
+          status: "issue",
+          createdAt: new Date(),
+          updatedAt: new Date(),
         })
         .returning()
         .get()
-      return deal
-    }, "Couldn't create the deal. Please try again.")
+
+      await broadcastTicketUpdate(ws, created.conversationId, created.id, "issue")
+      return { ok: true as const, ticket: normalizeTicketRow(created) }
+    }, "Couldn't raise a support ticket. Please try again.")
   )
 
-export const updateDeal = createServerFn({ method: "POST" })
-  .validator(
-    (data: {
-      workspaceId: string
-      dealId: string
-      stageId: string
-      contactId: string
-      title: string
-      valueCents?: number
-    }) => data
-  )
-  .handler(
-    withSafeErrors(async ({ data }) => {
-      await requirePermission(data.workspaceId, "manage_contacts")
-      const db = getDb()
-      await assertDealRefs(db, data.workspaceId, data.stageId, data.contactId)
-      await db
-        .update(deals)
-        .set({
-          stageId: data.stageId,
-          contactId: data.contactId,
-          title: data.title,
-          valueCents: data.valueCents ?? 0,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(deals.id, data.dealId),
-            eq(deals.workspaceId, data.workspaceId)
-          )
-        )
-      return { ok: true }
-    }, "Couldn't update the deal. Please try again.")
-  )
-
-export const deleteDeal = createServerFn({ method: "POST" })
-  .validator((data: { dealId: string }) => data)
-  .handler(
-    withSafeErrors(async ({ data }) => {
-      const db = getDb()
-      const workspaceId = await requireCurrentPermission("manage_contacts")
-      await db.delete(deals).where(and(eq(deals.id, data.dealId), eq(deals.workspaceId, workspaceId)))
-      return { ok: true }
-    }, "Couldn't delete the deal. Please try again.")
-  )
-
-export const moveDeal = createServerFn({ method: "POST" })
-  .validator(
-    (data: { dealId: string; stageId: string; position: number }) => data
-  )
-  .handler(
-    withSafeErrors(async ({ data }) => {
-      const db = getDb()
-      const workspaceId = await requireCurrentPermission("manage_contacts")
-      const stage = await db
-        .select({ id: pipelineStages.id })
-        .from(pipelineStages)
-        .where(and(eq(pipelineStages.id, data.stageId), eq(pipelineStages.workspaceId, workspaceId)))
-        .get()
-      if (!stage) throw new Error("Stage not found.")
-      await db
-        .update(deals)
-        .set({
-          stageId: data.stageId,
-          position: data.position,
-          updatedAt: new Date(),
-        })
-        .where(and(eq(deals.id, data.dealId), eq(deals.workspaceId, workspaceId)))
-      return { ok: true }
-    }, "Couldn't move the deal. Please try again.")
-  )
-
-export const createDealFromConversation = createServerFn({ method: "POST" })
+/** The inbox header only shows its status dropdown when a ticket exists.
+ *  Prefer an active (issue/progress) ticket over an older completed one. */
+export const getConversationTicket = createServerFn()
   .validator((data: { workspaceId: string; conversationId: string }) => data)
   .handler(
     withSafeErrors(async ({ data }) => {
-      await requirePermission(data.workspaceId, "manage_contacts")
+      // The inbox header reads this for agents who may only have inbox access,
+      // not full pipeline access.
+      const current = await requireCurrentWorkspaceId()
+      if (current !== data.workspaceId) throw new Error("Unauthorized")
+      await requireAnyPermission(data.workspaceId, [
+        "view_inbox",
+        "view_pipeline",
+        "manage_tickets",
+      ])
+      const ws = current
       const db = getDb()
-
-      const conv = await db
-        .select({
-          contactId: conversations.contactId,
-          contactName: contacts.name,
-        })
-        .from(conversations)
-        .leftJoin(contacts, and(eq(conversations.contactId, contacts.id), eq(contacts.workspaceId, data.workspaceId)))
+      const row = await db
+        .select(ticketSelect)
+        .from(agentEscalations)
         .where(
           and(
-            eq(conversations.id, data.conversationId),
-            eq(conversations.workspaceId, data.workspaceId)
+            eq(agentEscalations.workspaceId, ws),
+            eq(agentEscalations.conversationId, data.conversationId)
           )
         )
-        .get()
-
-      if (!conv) return { ok: false as const, reason: "not_found" as const }
-      if (!conv.contactId)
-        return { ok: false as const, reason: "group" as const }
-
-      const existing = await db
-        .select({ id: deals.id })
-        .from(deals)
-        .where(
-          and(
-            eq(deals.workspaceId, data.workspaceId),
-            eq(deals.contactId, conv.contactId)
-          )
+        .orderBy(
+          sql`CASE WHEN ${agentEscalations.status} IN ('issue', 'progress') THEN 0 ELSE 1 END`,
+          desc(agentEscalations.createdAt),
+          desc(agentEscalations.id)
         )
-        .get()
-      if (existing)
-        return { ok: false as const, reason: "already_deal" as const }
-
-      await ensureStages(data.workspaceId)
-
-      const firstStage = await db
-        .select({ id: pipelineStages.id })
-        .from(pipelineStages)
-        .where(eq(pipelineStages.workspaceId, data.workspaceId))
-        .orderBy(asc(pipelineStages.position))
         .limit(1)
         .get()
-      if (!firstStage)
-        return { ok: false as const, reason: "no_stage" as const }
-
-      const deal = await db
-        .insert(deals)
-        .values({
-          workspaceId: data.workspaceId,
-          stageId: firstStage.id,
-          contactId: conv.contactId,
-          title: conv.contactName ?? "New deal",
-          valueCents: 0,
-          position: Date.now(),
-        })
-        .returning()
-        .get()
-
-      return { ok: true as const, deal }
+      return row ? normalizeTicketRow(row) : null
     })
   )
+

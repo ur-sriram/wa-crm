@@ -1,57 +1,39 @@
 import { useDroppable } from "@dnd-kit/core"
 import { cn } from "@workspace/ui/lib/utils"
 import { LoadMoreButton } from "@/components/load-more-button"
-import { DealCard  } from "./deal-card"
-import type {Deal} from "./deal-card";
+import { TicketCard } from "./ticket-card"
+import type { TicketCardData, TicketStatus } from "../lib/ticket-board"
 
-export interface Stage {
-  id: string
-  name: string
+export interface TicketColumn {
+  status: TicketStatus
+  label: string
   color: string
-  position: number
-  /** Server-side totals for the whole column (not just loaded cards). */
-  dealCount?: number
-  valueCents?: number
-  nextCursor?: string | null
-}
-
-function formatTotal(stage: Stage, deals: Deal[]) {
-  const total = stage.valueCents ?? deals.reduce((sum, d) => sum + d.valueCents, 0)
-  if (total === 0) return null
-  const currency = deals[0]?.currency ?? "INR"
-  return new Intl.NumberFormat(undefined, {
-    style: "currency",
-    currency,
-    maximumFractionDigits: 0,
-  }).format(total / 100)
+  /** Exact total from entity_counts (the whole column, not just loaded cards). */
+  total: number
+  hasMore: boolean
+  nextCursor: string | null
 }
 
 export function PipelineColumn({
-  stage,
-  deals,
-  stages,
-  onEdit,
-  onDelete,
-  onMoveToStage,
-  hasMore = false,
+  column,
+  tickets,
   loadingMore = false,
   onLoadMore,
+  onMove,
+  showTotal = true,
 }: {
-  stage: Stage
-  deals: Deal[]
-  hasMore?: boolean
+  column: TicketColumn
+  tickets: TicketCardData[]
   loadingMore?: boolean
   onLoadMore?: () => void
-  stages: Stage[]
-  onEdit: (deal: Deal) => void
-  onDelete: (deal: Deal) => void
-  onMoveToStage: (deal: Deal, stageId: string) => void
+  onMove: (ticket: TicketCardData, status: TicketStatus) => void
+  /** Counter totals are unfiltered; hide the "of N" while searching. */
+  showTotal?: boolean
 }) {
   const { setNodeRef, isOver } = useDroppable({
-    id: stage.id,
-    data: { stageId: stage.id },
+    id: column.status,
+    data: { status: column.status },
   })
-  const total = formatTotal(stage, deals)
 
   return (
     <div className="flex w-72 shrink-0 flex-col rounded-lg bg-muted/40">
@@ -59,14 +41,11 @@ export function PipelineColumn({
         <div className="flex items-center gap-2">
           <span
             className="size-2 rounded-full"
-            style={{ backgroundColor: stage.color }}
+            style={{ backgroundColor: column.color }}
           />
-          <span className="text-sm font-medium">{stage.name}</span>
-          <span className="text-xs text-muted-foreground">{stage.dealCount ?? deals.length}</span>
+          <span className="text-sm font-medium">{column.label}</span>
+          <span className="text-xs text-muted-foreground">{column.total}</span>
         </div>
-        {total && (
-          <span className="text-xs text-muted-foreground">{total}</span>
-        )}
       </div>
       <div
         ref={setNodeRef}
@@ -75,28 +54,22 @@ export function PipelineColumn({
           isOver && "bg-primary/5 ring-2 ring-primary/30 ring-inset"
         )}
       >
-        {deals.map((deal) => (
-          <DealCard
-            key={deal.id}
-            deal={deal}
-            stages={stages}
-            onEdit={onEdit}
-            onDelete={onDelete}
-            onMoveToStage={onMoveToStage}
-          />
+        {tickets.map((ticket) => (
+          <TicketCard key={ticket.id} ticket={ticket} onMove={onMove} />
         ))}
         {onLoadMore && (
           <LoadMoreButton
-            hasMore={hasMore}
+            hasMore={column.hasMore}
             loading={loadingMore}
             onLoadMore={onLoadMore}
-            shown={deals.length}
-            total={stage.dealCount === undefined ? null : { total: stage.dealCount, capped: false }}
+            shown={tickets.length}
+            total={showTotal ? { total: column.total, capped: false } : null}
+            label="Load more tickets"
           />
         )}
-        {deals.length === 0 && (
+        {tickets.length === 0 && (
           <div className="flex flex-1 items-center justify-center rounded-md border border-dashed p-4 text-center text-xs text-muted-foreground">
-            Drop a deal here
+            Drop a ticket here
           </div>
         )}
       </div>
