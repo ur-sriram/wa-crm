@@ -4,7 +4,8 @@ import {
   createOrUpdateEscalationTicket, generateTicketNumber, hasActiveSupportTicket,
   hasHandoffPhrase, runPostReplyWork, touchActiveTicket,
 } from "../ai-agent/tickets";
-import type { AgentConfig, AgentEnv } from "../ai-agent/types";
+import { buildDefaultRegistry } from "../ai-agent/tools";
+import type { AgentConfig, AgentContext, AgentEnv } from "../ai-agent/types";
 
 // processLiveMessage is exercised for real below; only its I/O collaborators
 // are stubbed so the AI-pause gate can be observed without Baileys/D1 setup.
@@ -19,6 +20,11 @@ const spies = vi.hoisted(() => ({
   maybeAiAutoReplyWithMedia: vi.fn(async () => ({ text: "AI reply" })),
   simulateReadBeforeReply: vi.fn(async () => {}),
   simulateTyping: vi.fn(async () => {}),
+  runProviderCompletion: vi.fn(async () => ({ text: "", toolCalls: [] })),
+}));
+vi.mock("../ai-agent/providers", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  runProviderCompletion: spies.runProviderCompletion,
 }));
 vi.mock("../automation", () => ({
   findAutoReply: spies.findAutoReply, dispatchWebhookEvent: spies.dispatchWebhookEvent,
@@ -62,6 +68,42 @@ function baseInput(reason = "Payment failed for my order. Need help.") {
   };
 }
 
+/**
+ * makeFakeD1's escalation lookup ANDs conversation_id and remote_jid, while
+ * the service now matches either identifier. Intercept only that SELECT so
+ * the OR behaviour is exercised without changing the shared fake.
+ */
+function orAwareFake() {
+  const fake = makeFakeD1();
+  const db = {
+    prepare: (sql: string) => {
+      const normalized = sql.replace(/\s+/g, " ").trim();
+      if (normalized.includes("FROM agent_escalations") && /conversation_id = \? OR remote_jid = \?/i.test(normalized)) {
+        let params: unknown[] = [];
+        const statement = {
+          bind(...values: unknown[]) { params = values; return statement; },
+          async first<T>() {
+            const [workspaceId, conversationId, remoteJid] = params;
+            const rows = fake.escalations
+              .filter((r) => r.workspace_id === workspaceId
+                && ["issue", "progress"].includes(String(r.status))
+                && ((conversationId && r.conversation_id === conversationId)
+                  || (remoteJid && r.remote_jid === remoteJid)))
+              .sort((a, b) => Number(b.created_at) - Number(a.created_at)
+                || String(b.id).localeCompare(String(a.id)));
+            return (rows[0] as T) ?? null;
+          },
+          async all<T>() { return { results: [] as T[], success: true }; },
+          async run() { return { success: true, results: [] }; },
+        };
+        return statement;
+      }
+      return fake.db.prepare(sql);
+    },
+  };
+  return { ...fake, db };
+}
+
 describe("support tickets", () => {
   beforeEach(() => vi.clearAllMocks());
 
@@ -76,7 +118,11 @@ describe("support tickets", () => {
     expect(hasHandoffPhrase("I'm escalating this to a human.")).toBe(true);
     expect(hasHandoffPhrase("You are connected to an agent.")).toBe(true);
     expect(hasHandoffPhrase("You've been connected with a real person.")).toBe(true);
+    expect(hasHandoffPhrase("I'll get someone from our team to call you.")).toBe(true);
+    expect(hasHandoffPhrase("Let me check with my supervisor.")).toBe(true);
+    expect(hasHandoffPhrase("Someone will take this from here.")).toBe(true);
     expect(hasHandoffPhrase("Here is the catalogue, reply with a product code.")).toBe(false);
+    expect(hasHandoffPhrase("Let me check our catalogue for that item.")).toBe(false);
   });
 
   it("deduplicates active tickets, enriches the customer and emits ticket-update", async () => {
@@ -117,6 +163,38 @@ describe("support tickets", () => {
     expect(ticket!.ticketNumber).toMatch(/^TKT-\d{8}-[A-Z0-9]{4}$/);
   });
 
+  it("passes the agent config from escalate_to_human so the issue summary uses the model", async () => {
+    const fake = makeFakeD1();
+    seedCustomer(fake);
+    const env = { DB: fake.db, AI: {} } as unknown as AgentEnv;
+    spies.runProviderCompletion.mockResolvedValueOnce({
+      text: "Refund never arrived after ten days.", toolCalls: [],
+    });
+    const ctx = {
+      env, config, workspaceId: "ws1", conversationId: "c1",
+      remoteJid: "971500000001@s.whatsapp.net", customerPhone: "971500000001", isGroup: false,
+    } as AgentContext;
+
+    const result = await buildDefaultRegistry().run(
+      "escalate_to_human", { reason: "Customer asked to speak with a person" }, ctx,
+    );
+    expect(result).toContain("Escalated to a human agent");
+    expect(spies.runProviderCompletion).toHaveBeenCalledTimes(1);
+    expect(fake.escalations).toHaveLength(1);
+    expect(fake.escalations[0].summary).toBe("Refund never arrived after ten days.");
+
+    // Deterministic fallback stays intact when the model call fails.
+    spies.runProviderCompletion.mockRejectedValueOnce(new Error("model unavailable"));
+    const fallbackFake = makeFakeD1();
+    seedCustomer(fallbackFake);
+    await buildDefaultRegistry().run(
+      "escalate_to_human", { reason: "Order status is unclear." },
+      { ...ctx, env: { DB: fallbackFake.db, AI: {} } as unknown as AgentEnv },
+    );
+    expect(fallbackFake.escalations).toHaveLength(1);
+    expect(fallbackFake.escalations[0].summary).toBe("Order status is unclear.");
+  });
+
   it("tracks active status and touches updated_at on inbound messages", async () => {
     const fake = makeFakeD1();
     seedCustomer(fake);
@@ -129,6 +207,30 @@ describe("support tickets", () => {
     expect(Number(fake.escalations[0].updated_at)).toBe(nowSec + 60);
     fake.escalations[0].status = "completed";
     expect(await hasActiveSupportTicket(fake.db, "ws1", "c1")).toBe(false);
+  });
+
+  it("dedupes a JID-only ticket against a later conversation-aware message", async () => {
+    const fake = orAwareFake();
+    seedCustomer(fake);
+    const jid = "971500000001@s.whatsapp.net";
+    const first = await createOrUpdateEscalationTicket(
+      fake.db,
+      { ...baseInput(), conversationId: null, reason: "Customer asked for a human" },
+      { random: () => "ab12", emit: () => {} },
+    );
+    expect(first!.conversationId).toBeNull();
+    expect(first!.remoteJid).toBe(jid);
+
+    const second = await createOrUpdateEscalationTicket(fake.db, baseInput("Still waiting for a refund."), {
+      random: () => "cd34", emit: () => {},
+    });
+    expect(second!.id).toBe(first!.id);
+    expect(fake.escalations).toHaveLength(1);
+    expect(fake.escalations[0].reason).toBe("Still waiting for a refund.");
+    expect(await hasActiveSupportTicket(fake.db, "ws1", "c1", jid)).toBe(true);
+    expect(await hasActiveSupportTicket(fake.db, "ws1", null, jid)).toBe(true);
+    expect(await hasActiveSupportTicket(fake.db, "ws2", "c1", jid)).toBe(false);
+    expect(await hasActiveSupportTicket(fake.db, "ws1", "other-conv", "other@s.whatsapp.net")).toBe(false);
   });
 
   it("creates a ticket from an un-tooled handoff phrase in the final reply", async () => {
@@ -185,5 +287,17 @@ describe("AI auto-reply pause", () => {
     // The inbound coalescing window delays the actual agent invocation.
     await new Promise((resolve) => setTimeout(resolve, 750));
     expect(spies.maybeAiAutoReplyWithMedia).toHaveBeenCalledTimes(1);
+  });
+
+  it("pauses AI when the active ticket was created with only a JID", async () => {
+    const fake = orAwareFake();
+    seedCustomer(fake);
+    await createOrUpdateEscalationTicket(
+      fake.db,
+      { ...baseInput(), conversationId: null, reason: "Customer asked for a human" },
+      { random: () => "ab12", emit: () => {} },
+    );
+    await processLiveMessage(ctxFor(fake), msg(), "notify");
+    expect(spies.maybeAiAutoReplyWithMedia).not.toHaveBeenCalled();
   });
 });

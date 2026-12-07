@@ -9,6 +9,7 @@ import {
 import { cn } from "@workspace/ui/lib/utils"
 import { useEffect, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useRouteContext } from "@tanstack/react-router"
 import { toast } from "sonner"
 import { ConversationList } from "./conversation-list"
 import type { ConversationCounts } from "./conversation-list"
@@ -37,6 +38,7 @@ import type { TicketStatus } from "@/features/pipeline/lib/ticket-board"
 import {
   conversationTicketKey,
   TICKET_COLUMNS,
+  ticketCapabilities,
 } from "@/features/pipeline/lib/ticket-board"
 import { Button } from "@workspace/ui/components/button"
 import { Badge } from "@workspace/ui/components/badge"
@@ -252,6 +254,10 @@ export function InboxLayout({
   })
 
   const queryClient = useQueryClient()
+  const { role, permissions } = useRouteContext({ from: "/_app" })
+  // Reading a ticket is allowed with view_inbox; changing its status or
+  // raising one is a manage_tickets write on the server -- hide both.
+  const { canManageTickets } = ticketCapabilities({ role, permissions })
 
   // No polling: the ticket query is invalidated by the ticket-update
   // WebSocket event (see realtime/lib/apply-event.ts) and by our own mutations.
@@ -471,36 +477,44 @@ export function InboxLayout({
                       <PauseIcon className="size-3" /> AI paused
                     </Badge>
                   )}
-                  <DropdownMenu>
-                    <DropdownMenuTrigger
-                      render={
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="gap-1.5"
-                          disabled={statusMutation.isPending}
-                        />
-                      }
-                    >
+                  {!canManageTickets && (
+                    <Badge variant="secondary" className="text-[10px]">
                       {TICKET_COLUMNS.find((c) => c.status === ticket.status)
                         ?.label ?? ticket.status}
-                      <ChevronDownIcon className="size-3.5" />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                      {TICKET_COLUMNS.map((column) => (
-                        <DropdownMenuItem
-                          key={column.status}
-                          disabled={
-                            column.status === ticket.status ||
-                            statusMutation.isPending
-                          }
-                          onClick={() => statusMutation.mutate(column.status)}
-                        >
-                          {column.label}
-                        </DropdownMenuItem>
-                      ))}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
+                    </Badge>
+                  )}
+                  {canManageTickets && (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        render={
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="gap-1.5"
+                            disabled={statusMutation.isPending}
+                          />
+                        }
+                      >
+                        {TICKET_COLUMNS.find((c) => c.status === ticket.status)
+                          ?.label ?? ticket.status}
+                        <ChevronDownIcon className="size-3.5" />
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        {TICKET_COLUMNS.map((column) => (
+                          <DropdownMenuItem
+                            key={column.status}
+                            disabled={
+                              column.status === ticket.status ||
+                              statusMutation.isPending
+                            }
+                            onClick={() => statusMutation.mutate(column.status)}
+                          >
+                            {column.label}
+                          </DropdownMenuItem>
+                        ))}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
                 </div>
               )}
               <Button
@@ -588,7 +602,7 @@ export function InboxLayout({
             conversation={selected}
             workspaceId={workspaceId}
             onRaiseTicket={
-              selected.kind === "direct"
+              canManageTickets && selected.kind === "direct"
                 ? () => raiseTicket.mutate(selected.id)
                 : undefined
             }

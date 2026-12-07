@@ -104,6 +104,9 @@ export function hasHandoffPhrase(text: string): boolean {
     /\b(?:connecting|transferring)\s+you\s+(?:with|to)\s+(?:a|an|our|the)?\s*(?:human|real\s+person|person|agent|team\s+member|support\s+(?:staff|agent|team))\b/,
     /\byou(?:'ve\s+been|'re|\s+are|\s+have\s+been)?\s+(?:now\s+)?connected\s+(?:with|to)\s+(?:a|an|our|the)?\s*(?:human|real\s+person|person|agent|team\s+member|support\s+(?:staff|agent|team))\b/,
     /\bi(?:'m|\s+am)\s+escalating\s+(?:this|it)\b/,
+    /\bi(?:'ll|\s+will)\s+get\s+(?:someone|somebody)\s+(?:from\s+(?:our|the)\s+team\s+)?to\s+(?:call|contact|reach\s+out\s+to)\s+you\b/,
+    /\blet\s+me\s+(?:check|confirm|consult|talk|speak)\s+with\s+(?:my|our|the)\s+(?:supervisor|manager|team\s+lead|senior)\b/,
+    /\b(?:someone|somebody|a\s+(?:team\s+member|colleague|person))\s+(?:will|is\s+going\s+to)\s+take\s+(?:this|it)\s+from\s+here\b/,
   ].some((re) => re.test(t));
 }
 
@@ -113,7 +116,10 @@ export async function hasActiveSupportTicket(
 ): Promise<boolean> {
   const conditions = ["workspace_id = ?", "status IN ('issue', 'progress')"];
   const params: unknown[] = [workspaceId];
-  if (conversationId) {
+  if (conversationId && remoteJid) {
+    conditions.push("(conversation_id = ? OR remote_jid = ?)");
+    params.push(conversationId, remoteJid);
+  } else if (conversationId) {
     conditions.push("conversation_id = ?");
     params.push(conversationId);
   } else if (remoteJid) {
@@ -208,7 +214,10 @@ async function enrichCustomer(db: D1Like, input: TicketInput): Promise<CustomerD
 async function findActiveTicket(db: D1Like, input: TicketInput): Promise<SupportTicket | null> {
   const conditions = ["workspace_id = ?", "status IN ('issue', 'progress')"];
   const params: unknown[] = [input.workspaceId];
-  if (input.conversationId) {
+  if (input.conversationId && input.remoteJid) {
+    conditions.push("(conversation_id = ? OR remote_jid = ?)");
+    params.push(input.conversationId, input.remoteJid);
+  } else if (input.conversationId) {
     conditions.push("conversation_id = ?");
     params.push(input.conversationId);
   } else if (input.remoteJid) {

@@ -1,4 +1,5 @@
 import { useState } from "react"
+import { useRouteContext } from "@tanstack/react-router"
 import {
   DndContext,
   DragOverlay,
@@ -40,6 +41,7 @@ import {
   TICKET_COLUMNS,
   isTicketStatus,
   pipelineBoardKey,
+  ticketCapabilities,
   ticketCountsKey,
 } from "../lib/ticket-board"
 
@@ -57,6 +59,10 @@ interface BoardData {
 
 export function PipelineBoard({ workspaceId }: { workspaceId: string }) {
   const queryClient = useQueryClient()
+  const { role, permissions } = useRouteContext({ from: "/_app" })
+  // The board is readable with view_pipeline, but raising/moving tickets is
+  // a manage_tickets write on the server -- hide those controls for viewers.
+  const { canManageTickets } = ticketCapabilities({ role, permissions })
   const [search, setSearch] = useState("")
   const q = useDebouncedValue(search.trim(), 300)
   const queryKey = [...pipelineBoardKey(workspaceId), q] as const
@@ -138,6 +144,7 @@ export function PipelineBoard({ workspaceId }: { workspaceId: string }) {
 
   function handleDragEnd(event: DragEndEvent) {
     setActiveTicket(null)
+    if (!canManageTickets) return
     const ticketId = event.active.id as string
     const status = event.over?.id
     if (!isTicketStatus(status)) return
@@ -229,62 +236,64 @@ export function PipelineBoard({ workspaceId }: { workspaceId: string }) {
               className="h-9 w-56 pl-8"
             />
           </div>
-          <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
-            <SheetTrigger render={<Button variant="outline" />}>
-              <PlusIcon />
-              New ticket
-            </SheetTrigger>
-            <SheetContent side="right">
-              <SheetHeader>
-                <SheetTitle>Raise a support ticket</SheetTitle>
-                <SheetDescription>
-                  Adds a ticket to the Issue column. AI replies pause for this
-                  customer once the ticket is linked to a chat.
-                </SheetDescription>
-              </SheetHeader>
-              <div className="flex flex-col gap-4 px-6 py-4">
-                <div className="flex flex-col gap-2">
-                  <Label htmlFor="ticket-customer">Customer name</Label>
-                  <Input
-                    id="ticket-customer"
-                    value={newName}
-                    onChange={(e) => setNewName(e.target.value)}
-                    placeholder="Optional"
-                  />
+          {canManageTickets && (
+            <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
+              <SheetTrigger render={<Button variant="outline" />}>
+                <PlusIcon />
+                New ticket
+              </SheetTrigger>
+              <SheetContent side="right">
+                <SheetHeader>
+                  <SheetTitle>Raise a support ticket</SheetTitle>
+                  <SheetDescription>
+                    Adds a ticket to the Issue column. AI replies pause for this
+                    customer once the ticket is linked to a chat.
+                  </SheetDescription>
+                </SheetHeader>
+                <div className="flex flex-col gap-4 px-6 py-4">
+                  <div className="flex flex-col gap-2">
+                    <Label htmlFor="ticket-customer">Customer name</Label>
+                    <Input
+                      id="ticket-customer"
+                      value={newName}
+                      onChange={(e) => setNewName(e.target.value)}
+                      placeholder="Optional"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <Label htmlFor="ticket-phone">Phone number</Label>
+                    <Input
+                      id="ticket-phone"
+                      value={newPhone}
+                      onChange={(e) => setNewPhone(e.target.value)}
+                      placeholder="Optional"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <Label htmlFor="ticket-summary">Issue summary</Label>
+                    <Textarea
+                      id="ticket-summary"
+                      value={newSummary}
+                      onChange={(e) => setNewSummary(e.target.value)}
+                      placeholder="What does the customer need?"
+                      className="min-h-24"
+                    />
+                  </div>
                 </div>
-                <div className="flex flex-col gap-2">
-                  <Label htmlFor="ticket-phone">Phone number</Label>
-                  <Input
-                    id="ticket-phone"
-                    value={newPhone}
-                    onChange={(e) => setNewPhone(e.target.value)}
-                    placeholder="Optional"
-                  />
-                </div>
-                <div className="flex flex-col gap-2">
-                  <Label htmlFor="ticket-summary">Issue summary</Label>
-                  <Textarea
-                    id="ticket-summary"
-                    value={newSummary}
-                    onChange={(e) => setNewSummary(e.target.value)}
-                    placeholder="What does the customer need?"
-                    className="min-h-24"
-                  />
-                </div>
-              </div>
-              <SheetFooter>
-                <Button
-                  onClick={() => createMutation.mutate()}
-                  disabled={createMutation.isPending}
-                >
-                  {createMutation.isPending && (
-                    <Loader2Icon className="size-4 animate-spin" />
-                  )}
-                  Raise ticket
-                </Button>
-              </SheetFooter>
-            </SheetContent>
-          </Sheet>
+                <SheetFooter>
+                  <Button
+                    onClick={() => createMutation.mutate()}
+                    disabled={createMutation.isPending}
+                  >
+                    {createMutation.isPending && (
+                      <Loader2Icon className="size-4 animate-spin" />
+                    )}
+                    Raise ticket
+                  </Button>
+                </SheetFooter>
+              </SheetContent>
+            </Sheet>
+          )}
         </div>
       </div>
 
@@ -303,9 +312,10 @@ export function PipelineBoard({ workspaceId }: { workspaceId: string }) {
                 showTotal={!q}
                 loadingMore={loadingStatus === column.status}
                 onLoadMore={() => loadMoreForColumn(column.status)}
-                onMove={(ticket, status) =>
+                onMove={(ticket, status) => {
+                  if (!canManageTickets) return
                   moveMutation.mutate({ ticketId: ticket.id, status })
-                }
+                }}
               />
             ))}
           </div>

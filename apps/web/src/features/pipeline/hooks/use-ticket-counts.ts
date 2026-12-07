@@ -9,7 +9,7 @@ import {
 import { COUNTER, countOf, readCount, readCounts } from "@/lib/counts"
 import { withSafeErrors } from "@/lib/errors"
 import { useRealtimeEvent } from "@/features/realtime/hooks/use-realtime-event"
-import { ticketCountsKey } from "../lib/ticket-board"
+import { eventWorkspaceId, ticketCountsKey } from "../lib/ticket-board"
 
 /** Kept for existing callers: exact pending count, one counter lookup. */
 export const getPendingTicketCount = createServerFn()
@@ -68,7 +68,10 @@ export function useTicketCounts(workspaceId: string) {
   })
 
   useRealtimeEvent((event) => {
-    if (event.type === "ticket-update" && event.workspaceId === workspaceId) {
+    if (
+      event.type === "ticket-update" &&
+      eventWorkspaceId(event.workspaceId, workspaceId) === workspaceId
+    ) {
       queryClient.invalidateQueries({ queryKey: ticketCountsKey(workspaceId) })
     }
   })

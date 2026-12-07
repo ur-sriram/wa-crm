@@ -4,10 +4,12 @@ import {
   TICKET_NUMBER_PATTERN,
   TICKET_STATUSES,
   conversationTicketKey,
+  eventWorkspaceId,
   isTicketStatus,
   makeTicketNumber,
   normalizeTicketRow,
   pipelineBoardKey,
+  ticketCapabilities,
   ticketCountsKey,
   ticketSummaryExcerpt,
 } from "./ticket-board"
@@ -27,6 +29,47 @@ describe("support ticket board helpers", () => {
     expect(id).toBe("TKT-20261207-0421")
     expect(TICKET_NUMBER_PATTERN.test(id)).toBe(true)
     expect(TICKET_NUMBER_PATTERN.test("pending-123")).toBe(false)
+  })
+
+  it("accepts worker hex suffixes and legacy migrated ticket numbers", () => {
+    expect(TICKET_NUMBER_PATTERN.test("TKT-20261208-AB12")).toBe(true)
+    expect(TICKET_NUMBER_PATTERN.test("TKT-20261208-0421")).toBe(true)
+    // Pre-ticket-number rows were migrated as 'TKT-' + first 8 UUID hex chars.
+    expect(TICKET_NUMBER_PATTERN.test("TKT-4F9A2C10")).toBe(true)
+    expect(TICKET_NUMBER_PATTERN.test("TKT-20261208-ab12")).toBe(false)
+    expect(TICKET_NUMBER_PATTERN.test("TKT-20261208-AB1")).toBe(false)
+    expect(TICKET_NUMBER_PATTERN.test("TKT-20261208-AB12X")).toBe(false)
+    expect(TICKET_NUMBER_PATTERN.test("TKT-4f9a2c10")).toBe(false)
+    expect(TICKET_NUMBER_PATTERN.test("TKT-")).toBe(false)
+    expect(TICKET_NUMBER_PATTERN.test("TKT-20261208-")).toBe(false)
+  })
+
+  it("derives ticket-control capabilities from the same role/permissions the UI receives", () => {
+    expect(ticketCapabilities({ role: "Owner", permissions: [] })).toEqual({
+      canManageTickets: true,
+      canViewInbox: true,
+    })
+    expect(
+      ticketCapabilities({
+        role: "Viewer",
+        permissions: ["view_inbox", "view_pipeline"],
+      })
+    ).toEqual({ canManageTickets: false, canViewInbox: true })
+    expect(
+      ticketCapabilities({ role: "PipelineViewer", permissions: ["view_pipeline"] })
+    ).toEqual({ canManageTickets: false, canViewInbox: false })
+    expect(
+      ticketCapabilities({
+        role: "Agent",
+        permissions: ["manage_tickets", "view_pipeline"],
+      })
+    ).toEqual({ canManageTickets: true, canViewInbox: false })
+  })
+
+  it("falls back to the listener workspace when a realtime event omits one", () => {
+    expect(eventWorkspaceId(undefined, "ws1")).toBe("ws1")
+    expect(eventWorkspaceId("", "ws1")).toBe("ws1")
+    expect(eventWorkspaceId("ws2", "ws1")).toBe("ws2")
   })
 
   it("produces concise, bounded summaries", () => {

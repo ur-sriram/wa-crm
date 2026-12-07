@@ -391,6 +391,7 @@ const escalateToHumanTool: ToolDefinition = {
       customerPhone: ctx.customerPhone,
       reason,
       transcript: args.transcript ? String(args.transcript).slice(0, 2000) : undefined,
+      config: ctx.config,
     }, { env: ctx.env });
     return "Escalated to a human agent — they'll follow up shortly.";
   },

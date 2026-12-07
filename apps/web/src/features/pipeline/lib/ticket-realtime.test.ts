@@ -30,6 +30,24 @@ describe("ticket-update realtime cache routing", () => {
     }
   })
 
+  it("refreshes the bubble for a ticket-update event without a workspaceId", () => {
+    const queryClient = new QueryClient()
+    const ownKey = ticketCountsKey("ws1")
+    const foreignKey = ticketCountsKey("ws2")
+    queryClient.setQueryData(ownKey, { cached: true })
+    queryClient.setQueryData(foreignKey, { cached: true })
+
+    applyRealtimeEvent(queryClient, "ws1", {
+      type: "ticket-update",
+      ticketId: "t1",
+      conversationId: "c1",
+      status: "issue",
+    } as unknown as Parameters<typeof applyRealtimeEvent>[2])
+
+    expect(queryClient.getQueryState(ownKey)?.isInvalidated).toBe(true)
+    expect(queryClient.getQueryState(foreignKey)?.isInvalidated).toBe(false)
+  })
+
   it("scopes invalidation to the workspace in the event payload", () => {
     const queryClient = new QueryClient()
     const otherWorkspaceKey = ticketCountsKey("ws2")

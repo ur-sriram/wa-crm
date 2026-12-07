@@ -5,6 +5,7 @@ import {
 } from "@/features/inbox/lib/conversation-cache"
 import {
   conversationTicketKey,
+  eventWorkspaceId,
   pipelineBoardKey,
   ticketCountsKey,
 } from "@/features/pipeline/lib/ticket-board"
@@ -215,7 +216,7 @@ export function applyRealtimeEvent(
       // One ticket move affects the board, the sidebar bubble and whichever
       // inbox thread owns the ticket. Invalidate only mounted queries; all
       // three caches are keyed by workspace so a foreign event can't leak in.
-      const ws = event.workspaceId || workspaceId
+      const ws = eventWorkspaceId(event.workspaceId, workspaceId)
       queryClient.invalidateQueries({ queryKey: pipelineBoardKey(ws) })
       queryClient.invalidateQueries({ queryKey: ticketCountsKey(ws) })
       if (event.conversationId) {
