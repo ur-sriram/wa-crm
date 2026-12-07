@@ -68,6 +68,17 @@ export interface TicketOptions {
 
 const clean = (value: string, max = 200) => value.replace(/\s+/g, " ").trim().slice(0, max);
 
+/** Absolute turn count so compaction can advance past a bounded scan tail. */
+async function countConversationTurns(db: D1Like, workspaceId: string, conversationId: string): Promise<number> {
+  try {
+    const row = await db.prepare(
+      `SELECT count(*) AS n FROM messages
+        WHERE workspace_id = ? AND conversation_id = ? AND body IS NOT NULL AND body <> ''`,
+    ).bind(workspaceId, conversationId).first<{ n: number }>();
+    return Math.max(0, Number(row?.n ?? 0));
+  } catch { return 0; }
+}
+
 /** `TKT-YYYYMMDD-XXXX` — the suffix is uppercase hex from CSPRNG bytes. */
 export function generateTicketNumber(now: Date = new Date(), random?: () => string): string {
   const yyyy = now.getUTCFullYear();
@@ -84,10 +95,15 @@ export function generateTicketNumber(now: Date = new Date(), random?: () => stri
 export function hasHandoffPhrase(text: string): boolean {
   const t = text.toLowerCase();
   return [
-    /\bconnected\s+you\s+(?:with|to)\s+(?:a|our|the)?\s*(?:human|real\s+person|person|agent|team\s+member|support\s+(?:staff|agent|team))\b/,
-    /\b(?:let\s+me|i(?:'ll|\s+will)?)\s+(?:connect|transfer|put)\s+you\s+(?:with|to)\s+(?:a|our|the)?\s*(?:human|real\s+person|person|agent|team\s+member|support\s+(?:staff|agent|team))\b/,
+    /\bconnected\s+you\s+(?:with|to)\s+(?:a|an|our|the)?\s*(?:human|real\s+person|person|agent|team\s+member|support\s+(?:staff|agent|team))\b/,
+    /\b(?:let\s+me|i(?:'ll|\s+will)?)\s+(?:connect|transfer|put)\s+you\s+(?:with|to)\s+(?:a|an|our|the)?\s*(?:human|real\s+person|person|agent|team\s+member|support\s+(?:staff|agent|team))\b/,
     /\b(?:human|real\s+person|agent|team\s+member|support\s+(?:staff|agent|team))\s+(?:will|is\s+going\s+to)\s+(?:join|take\s+over|follow\s+up|help)\b/,
     /\b(?:escalat\w*|hand(?:ing|ed)?\s+off)\s+(?:this|your|the)\s+(?:chat|conversation|ticket|request)\b/,
+    // Progressive phrasings: "I'm connecting you to a human agent", etc.
+    /\bi(?:'m|\s+am)\s+(?:now\s+)?(?:connecting|transferring|handing\s+off|escalating)\s+you\s+(?:with|to)\s+(?:a|an|our|the)?\s*(?:human|real\s+person|person|agent|team\s+member|support\s+(?:staff|agent|team))\b/,
+    /\b(?:connecting|transferring)\s+you\s+(?:with|to)\s+(?:a|an|our|the)?\s*(?:human|real\s+person|person|agent|team\s+member|support\s+(?:staff|agent|team))\b/,
+    /\byou(?:'ve\s+been|'re|\s+are|\s+have\s+been)?\s+(?:now\s+)?connected\s+(?:with|to)\s+(?:a|an|our|the)?\s*(?:human|real\s+person|person|agent|team\s+member|support\s+(?:staff|agent|team))\b/,
+    /\bi(?:'m|\s+am)\s+escalating\s+(?:this|it)\b/,
   ].some((re) => re.test(t));
 }
 
@@ -302,11 +318,13 @@ export async function runPostReplyWork(
   if (input.conversationId) {
     try {
       const turns = await loadRecentTurns(env.DB, config.workspaceId, input.conversationId, MEMORY_LIMITS.scanTurns);
-      if (result.text.trim()) {
+      const hasReply = Boolean(result.text.trim());
+      if (hasReply) {
         turns.push({ role: "agent", text: result.text, createdAt: Math.floor(Date.now() / 1000) });
       }
+      const totalTurns = (await countConversationTurns(env.DB, config.workspaceId, input.conversationId)) + (hasReply ? 1 : 0);
       await recordAndCompactConversationMemory(env.DB, {
-        workspaceId: config.workspaceId, conversationId: input.conversationId, turns,
+        workspaceId: config.workspaceId, conversationId: input.conversationId, turns, totalTurns,
         remoteJid: input.remoteJid, now: new Date(), ...(options.ai ? { ai: options.ai } : {}),
       });
     } catch { /* memory is best-effort */ }

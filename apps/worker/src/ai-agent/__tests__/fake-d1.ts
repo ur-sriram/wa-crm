@@ -29,6 +29,9 @@ export function makeFakeD1(): FakeDb {
     if (sql.includes("FROM agent_memories")) {
       return memories.filter((r) => r.workspace_id === p[0] && r.conversation_id === p[1]);
     }
+    if (sql.includes("count(*) AS n") && sql.includes("FROM messages")) {
+      return [{ n: messages.filter((r) => r.workspace_id === p[0] && r.conversation_id === p[1] && Boolean(r.body)).length }];
+    }
     if (sql.includes("FROM messages")) {
       return messages
         .filter((r) => r.workspace_id === p[0] && r.conversation_id === p[1] && Boolean(r.body))

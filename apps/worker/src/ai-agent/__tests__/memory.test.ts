@@ -105,6 +105,25 @@ describe("3-layer memory", () => {
     expect(third.rollingSummary.length).toBeLessThanOrEqual(MEMORY_LIMITS.summaryChars);
   });
 
+  it("keeps compacting past the 32-turn scan tail instead of stalling", async () => {
+    const fake = makeFakeD1();
+    const all: ConversationTurn[] = Array.from({ length: 52 }, (_, i): ConversationTurn => ({
+      role: i % 2 === 0 ? "customer" : "agent",
+      text: i === 39 ? "Delivery note: please leave parcels at the back gate" : `Turn ${i + 1}`,
+      createdAt: nowSec - (52 - i) * 60,
+    }));
+    let result: Awaited<ReturnType<typeof recordAndCompactConversationMemory>> | undefined;
+    // The real caller always passes a fixed-size tail plus the absolute total.
+    for (let total = 32; total <= all.length; total++) {
+      result = await recordAndCompactConversationMemory(fake.db, {
+        workspaceId: "ws1", conversationId: "c1",
+        turns: all.slice(total - MEMORY_LIMITS.scanTurns, total), totalTurns: total, now,
+      });
+    }
+    expect(result?.compactedMessageCount).toBeGreaterThan(MEMORY_LIMITS.scanTurns - MEMORY_LIMITS.workingTurns);
+    expect(fake.memories[0]?.rolling_summary).toContain("back gate");
+  });
+
   it("never surfaces stale price facts and hardens the system prompt against them", async () => {
     const fake = makeFakeD1();
     fake.memories.push({

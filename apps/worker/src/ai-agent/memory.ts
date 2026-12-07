@@ -39,7 +39,10 @@ export interface LoadMemoryInput {
 export interface CompactMemoryInput {
   workspaceId: string; conversationId: string;
   /** Ordered oldest -> newest; a fixed-size tail is fine (see scanTurns). */
-  turns: ConversationTurn[]; contactId?: string | null; remoteJid?: string | null;
+  turns: ConversationTurn[];
+  /** Absolute turn count in the conversation, including turns not in the tail. */
+  totalTurns?: number;
+  contactId?: string | null; remoteJid?: string | null;
   now?: Date; ai?: (prompt: string) => Promise<string>;
 }
 export interface CompactMemoryResult extends MemoryRowData { compacted: boolean; compactedTurnCount: number }
@@ -261,7 +264,13 @@ async function compactSummary(previous: string, turns: ConversationTurn[], ai?: 
       ), MEMORY_LIMITS.summaryChars);
     } catch { generated = ""; }
   }
-  return sanitizeSummary([previous.trim(), generated || fallback].filter(Boolean).join(" "));
+  // Newest first: a rolling summary that only appended and capped at 600 chars
+  // would freeze after the first compaction and silently drop later turns.
+  const fresh = cleanText(generated || fallback, MEMORY_LIMITS.summaryChars);
+  const prior = cleanText(previous, MEMORY_LIMITS.summaryChars);
+  if (!prior) return sanitizeSummary(fresh);
+  const room = MEMORY_LIMITS.summaryChars - fresh.length - 1;
+  return sanitizeSummary(room > 0 ? `${fresh} ${prior.slice(0, room)}` : fresh);
 }
 
 async function compactFacts(
@@ -304,20 +313,28 @@ export async function recordAndCompactConversationMemory(
   const nowSec = Math.floor((input.now?.getTime() ?? Date.now()) / 1000);
   const row = await readRow(db, input.workspaceId, input.conversationId, nowSec);
   const profile = extractProfile(input.turns, row?.profile ?? {});
+  // The caller passes a bounded tail, so indices into `turns` are relative and
+  // would stall at `scanTurns - workingTurns`. Compare against an ABSOLUTE
+  // turn count instead: the cursor keeps advancing however long the chat gets.
+  const totalTurns = Math.max(input.turns.length, Math.floor(input.totalTurns ?? input.turns.length));
+  const absoluteStart = Math.max(0, totalTurns - input.turns.length);
   const windowStart = Math.max(0, input.turns.length - MEMORY_LIMITS.workingTurns);
-  const prior = Math.min(Math.max(0, row?.compactedMessageCount ?? 0), windowStart);
-  const uncompacted = Math.max(0, windowStart - prior);
+  const boundary = Math.min(totalTurns, absoluteStart + windowStart);
+  const compactedCount = Math.max(0, row?.compactedMessageCount ?? 0);
+  const prior = Math.min(compactedCount, boundary);
+  const uncompacted = Math.max(0, boundary - prior);
   const compacted = uncompacted >= MEMORY_LIMITS.compactAfter;
 
   let rollingSummary = row?.rollingSummary ?? "";
   let facts = row?.facts ?? [];
-  let compactedMessageCount = prior;
+  let compactedMessageCount = compactedCount;
   let lastCompactedAt = row?.lastCompactedAt ?? null;
   if (compacted) {
-    const toCompact = input.turns.slice(prior, windowStart);
+    const skip = Math.min(input.turns.length, Math.max(0, prior - absoluteStart));
+    const toCompact = input.turns.slice(skip, skip + Math.min(uncompacted, input.turns.length - skip));
     rollingSummary = await compactSummary(rollingSummary, toCompact, input.ai);
     facts = await compactFacts(facts, toCompact, nowSec, input.ai);
-    compactedMessageCount = windowStart;
+    compactedMessageCount = boundary;
     lastCompactedAt = nowSec;
   }
 

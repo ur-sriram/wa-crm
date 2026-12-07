@@ -71,6 +71,11 @@ describe("support tickets", () => {
     expect(hasHandoffPhrase("I've connected you to a human agent.")).toBe(true);
     expect(hasHandoffPhrase("Let me connect you with a human.")).toBe(true);
     expect(hasHandoffPhrase("A team member will take over from here.")).toBe(true);
+    expect(hasHandoffPhrase("I'm connecting you to a human agent.")).toBe(true);
+    expect(hasHandoffPhrase("I am transferring you to a support agent now.")).toBe(true);
+    expect(hasHandoffPhrase("I'm escalating this to a human.")).toBe(true);
+    expect(hasHandoffPhrase("You are connected to an agent.")).toBe(true);
+    expect(hasHandoffPhrase("You've been connected with a real person.")).toBe(true);
     expect(hasHandoffPhrase("Here is the catalogue, reply with a product code.")).toBe(false);
   });
 
