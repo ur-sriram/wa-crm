@@ -49,9 +49,15 @@ async function callWorker(
 
 // ── Agent config (via the engine worker: merged defaults, clamped fields,
 // and KV config-cache invalidation all live there) ──
+export type AgentProvider = "cloudflare" | "gemini" | "openai" | "openrouter" | "custom_openai"
+
 export interface AgentConfig {
   workspaceId: string
   enabled: boolean
+  provider: AgentProvider
+  apiBaseUrl?: string
+  hasApiKey?: boolean
+  apiKeyMask?: string | null
   businessName: string
   scopeDescription: string
   systemPrompt: string
@@ -69,6 +75,10 @@ export interface AgentConfig {
 export type AgentConfigInput = {
   workspaceId: string
   enabled?: boolean
+  provider?: AgentProvider
+  apiBaseUrl?: string | null
+  apiKey?: string | null
+  clearApiKey?: boolean
   businessName?: string
   scopeDescription?: string
   systemPrompt?: string
@@ -177,10 +187,11 @@ export interface AgentReplyResult {
   blocked: boolean
   blockReason?: string
   cached: boolean
+  mediaAttachments?: Array<{ mediaKey: string; caption?: string }>
 }
 
 export const testAgentReply = createServerFn({ method: "POST" })
-  .validator((data: { workspaceId: string; message: string }) => data)
+  .validator((data: { workspaceId: string; message: string; conversationId?: string; phone?: string }) => data)
   .handler(
     withSafeErrors(async ({ data }) => {
       await requirePermission(data.workspaceId, "manage_settings")
@@ -189,6 +200,27 @@ export const testAgentReply = createServerFn({ method: "POST" })
         body: JSON.stringify(data),
       })
       return res as AgentReplyResult
+    })
+  )
+
+export const testAgentProvider = createServerFn({ method: "POST" })
+  .validator(
+    (data: {
+      workspaceId: string
+      provider?: AgentProvider
+      apiBaseUrl?: string | null
+      apiKey?: string | null
+      generatorModel?: string | null
+      classifierModel?: string | null
+    }) => data
+  )
+  .handler(
+    withSafeErrors(async ({ data }) => {
+      await requirePermission(data.workspaceId, "manage_settings")
+      return (await callWorker("/agent/test-provider", data.workspaceId, {
+        method: "POST",
+        body: JSON.stringify(data),
+      })) as { ok: boolean; provider: AgentProvider; model: string; reply: string }
     })
   )
 

@@ -4,13 +4,27 @@ import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
 import { Panel } from "@workspace/ui/components/panel"
 import { Badge } from "@workspace/ui/components/badge"
-import { Loader2Icon, SendIcon, SparklesIcon } from "lucide-react"
+import { Loader2Icon, RotateCcwIcon, SendIcon, SparklesIcon } from "lucide-react"
 import {
   getAgentConfig,
-  testAgentReply
-  
+  testAgentReply,
 } from "@/features/agent/hooks/use-agent"
-import type {AgentReplyResult} from "@/features/agent/hooks/use-agent";
+import type { AgentReplyResult } from "@/features/agent/hooks/use-agent"
+
+const SAMPLE_PROMPTS = [
+  "do u have hotbox",
+  "where is the shop",
+  "catalogue",
+  "PLS-0543",
+  "confirm order",
+  "I already paid UTR 999888",
+]
+
+interface SimulatedTurn {
+  id: string
+  user: string
+  reply: AgentReplyResult
+}
 
 export function AgentTestPanel({ workspaceId }: { workspaceId: string }) {
   const configQuery = useQuery({
@@ -20,49 +34,93 @@ export function AgentTestPanel({ workspaceId }: { workspaceId: string }) {
   })
 
   const [message, setMessage] = useState("")
+  const [simConvId, setSimConvId] = useState(() => `sim_${crypto.randomUUID().slice(0, 8)}`)
+  const [history, setHistory] = useState<SimulatedTurn[]>([])
+
   const testMutation = useMutation({
-    mutationFn: (msg: string) =>
-      testAgentReply({ data: { workspaceId, message: msg } }),
+    mutationFn: async (msg: string) => {
+      const reply = await testAgentReply({
+        data: { workspaceId, message: msg, conversationId: simConvId },
+      })
+      return { user: msg, reply }
+    },
+    onSuccess: (turn) => {
+      setHistory((prev) => [...prev, { id: crypto.randomUUID(), ...turn }])
+      setMessage("")
+    },
   })
 
   const enabled = configQuery.data?.enabled ?? false
   const canRun = enabled && message.trim().length > 0 && !testMutation.isPending
 
-  function run() {
-    if (!canRun) return
-    testMutation.mutate(message.trim())
+  function run(overrideMsg?: string) {
+    const target = (overrideMsg ?? message).trim()
+    if (!enabled || !target || testMutation.isPending) return
+    testMutation.mutate(target)
+  }
+
+  function resetConversation() {
+    setHistory([])
+    setSimConvId(`sim_${crypto.randomUUID().slice(0, 8)}`)
   }
 
   return (
     <Panel className="p-4 sm:p-5">
       <div className="flex flex-col gap-3">
-        <div className="flex flex-col gap-1">
-          <div className="flex items-center gap-2">
-            <SparklesIcon className="size-4 text-primary" />
-            <h2 className="text-lg font-semibold">Try it</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center gap-2">
+              <SparklesIcon className="size-4 text-primary" />
+              <h2 className="text-lg font-semibold">Conversation Simulator</h2>
+              {configQuery.data && (
+                <Badge variant="outline" className="font-mono text-[11px]">
+                  {configQuery.data.provider} · {configQuery.data.models.generator}
+                </Badge>
+              )}
+            </div>
+            <p className="text-sm text-muted-foreground">
+              Test multi-turn customer conversations through the live pipeline — intent gate,
+              knowledge base, product search, cart, Stripe QR, and tool grounding.
+            </p>
           </div>
-          <p className="text-sm text-muted-foreground">
-            Send a sample customer message and preview the real pipeline —
-            intent check, knowledge base, tools.
-          </p>
+          {history.length > 0 && (
+            <Button type="button" variant="ghost" size="sm" onClick={resetConversation}>
+              <RotateCcwIcon className="me-1.5 size-3.5" />
+              New chat
+            </Button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          {SAMPLE_PROMPTS.map((sample) => (
+            <button
+              key={sample}
+              type="button"
+              disabled={!enabled || testMutation.isPending}
+              onClick={() => run(sample)}
+              className="rounded-full border border-border bg-muted/40 px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted disabled:opacity-50"
+            >
+              {sample}
+            </button>
+          ))}
         </div>
 
         <div className="flex gap-2">
           <Input
-            placeholder='e.g. "Where is my order?"'
+            placeholder='e.g. "do u have hotbox" or "where is the shop"'
             value={message}
             onChange={(e) => setMessage(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") run()
             }}
           />
-          <Button onClick={run} disabled={!canRun}>
+          <Button onClick={() => run()} disabled={!canRun}>
             {testMutation.isPending ? (
               <Loader2Icon className="animate-spin" />
             ) : (
               <SendIcon />
             )}
-            Test
+            Send
           </Button>
         </div>
 
@@ -72,12 +130,22 @@ export function AgentTestPanel({ workspaceId }: { workspaceId: string }) {
           </p>
         )}
 
-        {testMutation.data && (
-          <ReplyResult result={testMutation.data} />
+        {history.length > 0 && (
+          <div className="flex max-h-96 flex-col gap-3 overflow-y-auto rounded-xl border border-border bg-muted/20 p-3">
+            {history.map((turn) => (
+              <div key={turn.id} className="flex flex-col gap-2">
+                <div className="self-end rounded-xl bg-primary px-3 py-1.5 text-sm text-primary-foreground">
+                  {turn.user}
+                </div>
+                <ReplyResult result={turn.reply} />
+              </div>
+            ))}
+          </div>
         )}
+
         {testMutation.isError && (
           <p className="text-sm text-destructive">
-            {(testMutation.error).message}
+            {testMutation.error.message}
           </p>
         )}
       </div>
@@ -86,13 +154,9 @@ export function AgentTestPanel({ workspaceId }: { workspaceId: string }) {
 }
 
 function ReplyResult({ result }: { result: AgentReplyResult }) {
-  // `result` is a `res as AgentReplyResult` cast on a raw worker-fetch
-  // response (use-agent.ts) -- the interface's `usedTools`/`usedContext`
-  // arrays are declared required, but nothing actually guarantees the
-  // response shape matches at runtime, so keep the optional chains.
   /* eslint-disable @typescript-eslint/no-unnecessary-condition */
   return (
-    <div className="flex flex-col gap-2 rounded-xl border border-border bg-muted/40 p-3">
+    <div className="flex flex-col gap-2 self-start rounded-xl border border-border bg-card p-3">
       <div className="flex flex-wrap items-center gap-1.5">
         {result.cached && <Badge variant="outline">Cached</Badge>}
         {result.blocked && (
@@ -109,6 +173,11 @@ function ReplyResult({ result }: { result: AgentReplyResult }) {
             {result.usedContext.length === 1 ? "" : "s"}
           </Badge>
         )}
+        {result.mediaAttachments?.length ? (
+          <Badge variant="secondary">
+            {result.mediaAttachments.length} attachment(s)
+          </Badge>
+        ) : null}
         {!result.blocked && !result.usedTools?.length && !result.usedContext?.length && (
           <Badge variant="outline">Prompt only</Badge>
         )}

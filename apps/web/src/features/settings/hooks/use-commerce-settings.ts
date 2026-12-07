@@ -36,6 +36,8 @@ export interface CommerceSettingsDto {
   autoCancelAllowedStages: string[]
   shoppingMode: "hybrid" | "conversational" | "catalogue"
   upiEnabled: boolean
+  paymentGateway: "stripe" | "cashfree"
+  stripeEnv: "test" | "live"
   cashfreeEnv: "sandbox" | "production"
   defaultWaSessionId: string
 }
@@ -90,6 +92,8 @@ export const getCommerceSettingsFn = createServerFn()
         ],
         shoppingMode: row?.shoppingMode ?? "hybrid",
         upiEnabled: row?.upiEnabled ?? true,
+        paymentGateway: row?.paymentGateway ?? "stripe",
+        stripeEnv: row?.stripeEnv ?? "test",
         cashfreeEnv: row?.cashfreeEnv ?? "sandbox",
         defaultWaSessionId: row?.defaultWaSessionId ?? "",
       }
@@ -119,7 +123,9 @@ const updateSchema = z.object({
   autoCancelAllowedStages: z.array(z.string()),
   shoppingMode: z.enum(["hybrid", "conversational", "catalogue"]),
   upiEnabled: z.boolean(),
-  cashfreeEnv: z.enum(["sandbox", "production"]),
+  paymentGateway: z.enum(["stripe", "cashfree"]).optional().default("stripe"),
+  stripeEnv: z.enum(["test", "live"]).optional().default("test"),
+  cashfreeEnv: z.enum(["sandbox", "production"]).optional().default("sandbox"),
   defaultWaSessionId: z.string().trim(),
 })
 
@@ -152,6 +158,8 @@ export const updateCommerceSettingsFn = createServerFn({ method: "POST" })
         autoCancelAllowedStagesJson: data.autoCancelAllowedStages,
         shoppingMode: data.shoppingMode,
         upiEnabled: data.upiEnabled,
+        paymentGateway: data.paymentGateway,
+        stripeEnv: data.stripeEnv,
         cashfreeEnv: data.cashfreeEnv,
         defaultWaSessionId: data.defaultWaSessionId || null,
         updatedAt: now,
@@ -174,7 +182,8 @@ export const updateCommerceSettingsFn = createServerFn({ method: "POST" })
           entityId: data.workspaceId,
           metadataJson: JSON.stringify({
             shoppingMode: data.shoppingMode,
-            cashfreeEnv: data.cashfreeEnv,
+            paymentGateway: data.paymentGateway,
+            stripeEnv: data.stripeEnv,
             upiEnabled: data.upiEnabled,
           }),
         }),

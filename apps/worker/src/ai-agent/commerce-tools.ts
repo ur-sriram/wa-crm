@@ -20,7 +20,7 @@ import { getCustomerProfileWithHistory, normalizeCustomerPhone, updateCustomerPr
 import { formatWhatsappInvoiceText } from "../commerce/invoice-service";
 import { calculateOrderFromItems, createOrderFromCart, getOrderDetail, MissingCustomerFieldsError } from "../commerce/order-service";
 import { cancelOrderAndMaybeRefund, createPaymentQrForOrder, verifyOrderPaymentStatus } from "../commerce/payment-service";
-import { createB2Storage } from "../lib/b2-storage";
+import { createMediaStorage } from "../lib/media-storage";
 import { retrieveContext } from "./rag";
 import type { AgentContext, ToolDefinition } from "./types";
 
@@ -688,45 +688,41 @@ export function buildCommerceTools(): ToolDefinition[] {
     {
       name: "create_payment_qr",
       description:
-        "Generate a dynamic Cashfree UPI QR code for a confirmed unpaid order and queue the QR PNG image to be sent on WhatsApp. ONLY call AFTER customer agrees to proceed with UPI payment.",
+        "Generate a dynamic Stripe QR code and checkout link for a confirmed unpaid order and queue the QR PNG image to be sent on WhatsApp. ONLY call AFTER customer agrees to proceed with payment.",
       parameters: {
         type: "object",
         properties: {
           orderNumberOrId: { type: "string", description: "Confirmed order number or UUID." },
           customerApprovedPayment: {
             type: "string",
-            description: "Must be 'true' confirming the customer wants to proceed with UPI payment.",
+            description: "Must be 'true' confirming the customer wants to proceed with payment.",
           },
         },
         required: ["orderNumberOrId", "customerApprovedPayment"],
       },
       async handler(args, ctx) {
         if (args.customerApprovedPayment !== true && args.customerApprovedPayment !== "true") {
-          return JSON.stringify({ error: "Ask customer for permission before generating the UPI QR payment." });
+          return JSON.stringify({ error: "Ask customer for permission before generating the Stripe QR payment." });
         }
         const db = createDb(ctx.env.DB);
         const detail = await assertOrderOwnedByCaller(db, ctx, String(args.orderNumberOrId ?? ""));
         if (!detail) return JSON.stringify({ error: "Order not found." });
 
-        const hasB2 = ctx.env.B2_ENDPOINT && ctx.env.B2_BUCKET && ctx.env.B2_KEY_ID && ctx.env.B2_APPLICATION_KEY;
-        const b2 = hasB2
-          ? createB2Storage({
-              B2_ENDPOINT: ctx.env.B2_ENDPOINT!,
-              B2_BUCKET: ctx.env.B2_BUCKET!,
-              B2_KEY_ID: ctx.env.B2_KEY_ID!,
-              B2_APPLICATION_KEY: ctx.env.B2_APPLICATION_KEY!,
-            })
-          : null;
+        const storage = createMediaStorage({
+          DB: ctx.env.DB,
+          B2_ENDPOINT: ctx.env.B2_ENDPOINT,
+          B2_BUCKET: ctx.env.B2_BUCKET,
+          B2_KEY_ID: ctx.env.B2_KEY_ID,
+          B2_APPLICATION_KEY: ctx.env.B2_APPLICATION_KEY,
+        });
 
         try {
           const res = await createPaymentQrForOrder(db, ctx.env, ctx.workspaceId, {
             orderIdOrNumber: detail.order.id,
-            storage: b2
-              ? {
-                  put: (key, bytes, contentType) =>
-                    b2.put(key, bytes, contentType ? { httpMetadata: { contentType } } : undefined),
-                }
-              : null,
+            storage: {
+              put: (key, bytes, contentType) =>
+                storage.put(key, bytes, contentType ? { httpMetadata: { contentType } } : undefined),
+            },
             actorType: "agent",
           });
 
@@ -734,12 +730,13 @@ export function buildCommerceTools(): ToolDefinition[] {
             ctx.queuedMediaAttachments = ctx.queuedMediaAttachments ?? [];
             ctx.queuedMediaAttachments.push({
               mediaKey: res.payment.qrImageKey,
-              caption: `UPI QR Code for Order ${res.order.orderNumber} (${formatMoney(res.order.totalCents, res.order.currency)})`,
+              caption: `Stripe Dynamic QR for Order ${res.order.orderNumber} (${formatMoney(res.order.totalCents, res.order.currency)})`,
             });
           }
 
           return JSON.stringify({
             ok: true,
+            provider: "stripe",
             orderNumber: res.order.orderNumber,
             cfOrderId: res.payment.cfOrderId,
             amountPayable: formatMoney(res.order.totalCents, res.order.currency),
@@ -755,7 +752,7 @@ export function buildCommerceTools(): ToolDefinition[] {
     {
       name: "verify_payment",
       description:
-        "Verify real Cashfree server-side payment status when customer asks about payment or claims they paid. NEVER trust chat claims without calling this.",
+        "Verify real Stripe server-side payment status when customer asks about payment or claims they paid. NEVER trust chat claims without calling this.",
       parameters: {
         type: "object",
         properties: {
@@ -858,7 +855,7 @@ export function buildCommerceTools(): ToolDefinition[] {
     {
       name: "cancel_order",
       description:
-        "Process customer order cancellation request. Releases stock and terminates QR if unpaid, or initiates Cashfree refund for eligible pre-dispatch paid orders.",
+        "Process customer order cancellation request. Expires Stripe session and releases stock if unpaid, or initiates Stripe refund for eligible pre-dispatch paid orders.",
       parameters: {
         type: "object",
         properties: {
@@ -895,7 +892,7 @@ export function buildCommerceTools(): ToolDefinition[] {
     {
       name: "initiate_refund",
       description:
-        "Initiate or check a Cashfree refund for a paid cancelled/eligible order belonging to the customer.",
+        "Initiate or check a Stripe refund for a paid cancelled/eligible order belonging to the customer.",
       parameters: {
         type: "object",
         properties: {
@@ -951,11 +948,19 @@ export function buildCommerceTools(): ToolDefinition[] {
       async handler(args, ctx) {
         const db = createDb(ctx.env.DB);
         const query = String(args.query ?? "").trim();
-        const tokens = query
+        const baseTokens = query
           .toLowerCase()
           .split(/\s+/)
-          .filter((t) => t.length >= 3)
-          .slice(0, 4);
+          .filter((t) => t.length >= 3);
+        const expanded = new Set(baseTokens);
+        if (expanded.has("shop") || expanded.has("store") || expanded.has("location") || expanded.has("located")) {
+          expanded.add("store");
+          expanded.add("address");
+        }
+        if (expanded.has("hours") || expanded.has("open") || expanded.has("timings")) {
+          expanded.add("timings");
+        }
+        const tokens = [...expanded].slice(0, 6);
 
         const cond =
           tokens.length > 0
@@ -983,6 +988,18 @@ export function buildCommerceTools(): ToolDefinition[] {
           .limit(5)
           .all();
 
+        const settingsRow = await db
+          .select({
+            storeName: commerceSettings.storeName,
+            storeAddress: commerceSettings.storeAddress,
+            supportPhone: commerceSettings.supportPhone,
+            supportEmail: commerceSettings.supportEmail,
+            storeWebsite: commerceSettings.storeWebsite,
+          })
+          .from(commerceSettings)
+          .where(eq(commerceSettings.workspaceId, ctx.workspaceId))
+          .get();
+
         let vectorHits: Array<{ source: string; text: string }> = [];
         try {
           const chunks = await retrieveContext(ctx.env, ctx.config, query);
@@ -992,6 +1009,7 @@ export function buildCommerceTools(): ToolDefinition[] {
         }
 
         return JSON.stringify({
+          storeInfo: settingsRow ?? null,
           entries: kbRows,
           vectorContext: vectorHits,
         });

@@ -1,6 +1,7 @@
 import { createDb, eq, agentConfigs, workspaces } from "@workspace/db";
-import type { AgentConfig, AgentEnv } from "./types";
+import type { AgentConfig, AgentEnv, AgentProvider } from "./types";
 import { TtlCache } from "../ttl-cache";
+import { PROVIDER_DEFAULTS } from "./providers";
 
 // Defaults, aligned with the repo's existing embedding choice (bge-m3,
 // 1024-dim — the same model the message-search index wa-messages uses), so
@@ -94,6 +95,36 @@ export function invalidateConfigCache(env: AgentEnv, workspaceId: string): Promi
   return env.REPLY_CACHE.delete(`${CONFIG_CACHE_PREFIX}${workspaceId}`).catch(() => {});
 }
 
+export function maskApiKey(apiKey: string | null | undefined): string | null {
+  const k = apiKey?.trim();
+  if (!k) return null;
+  if (k.length <= 8) return "••••";
+  return `${k.slice(0, 4)}••••${k.slice(-4)}`;
+}
+
+/** Strips raw API keys before sending agent config to browser clients. */
+export function toPublicAgentConfig(config: AgentConfig): Omit<AgentConfig, "apiKey"> {
+  const { apiKey, ...rest } = config;
+  return {
+    ...rest,
+    hasApiKey: Boolean(apiKey?.trim()) || Boolean(config.hasApiKey),
+    apiKeyMask: config.apiKeyMask ?? maskApiKey(apiKey),
+  };
+}
+
+function normalizeProvider(raw: string | null | undefined): AgentProvider {
+  if (
+    raw === "cloudflare" ||
+    raw === "gemini" ||
+    raw === "openai" ||
+    raw === "openrouter" ||
+    raw === "custom_openai"
+  ) {
+    return raw;
+  }
+  return "cloudflare";
+}
+
 async function buildAgentConfig(env: AgentEnv, workspaceId: string): Promise<AgentConfig> {
   const db = createDb(env.DB);
   try {
@@ -113,16 +144,24 @@ async function buildAgentConfig(env: AgentEnv, workspaceId: string): Promise<Age
       businessName = ws?.name ?? null;
     }
 
+    const provider = normalizeProvider(row?.provider);
+    const providerDefaults = PROVIDER_DEFAULTS[provider];
+
     return {
       workspaceId,
       enabled: row?.enabled ?? false,
+      provider,
+      apiBaseUrl: row?.apiBaseUrl ?? undefined,
+      apiKey: row?.apiKey ?? undefined,
+      hasApiKey: Boolean(row?.apiKey?.trim()),
+      apiKeyMask: maskApiKey(row?.apiKey),
       businessName: businessName ?? "this business",
       scopeDescription: row?.scopeDescription ?? "",
       systemPrompt: row?.systemPrompt ?? "",
       replyInGroups: row?.replyInGroups ?? defaultConfig.replyInGroups,
       models: {
-        classifier: normalizeModelId(row?.classifierModel ?? defaultConfig.models.classifier),
-        generator: normalizeModelId(row?.generatorModel ?? defaultConfig.models.generator),
+        classifier: normalizeModelId(row?.classifierModel ?? providerDefaults.classifier),
+        generator: normalizeModelId(row?.generatorModel ?? providerDefaults.generator),
         embedding: normalizeModelId(row?.embeddingModel ?? defaultConfig.models.embedding),
       },
       maxContextChunks: row?.maxContextChunks ?? defaultConfig.maxContextChunks,
@@ -138,6 +177,9 @@ function defaults(workspaceId: string): AgentConfig {
   return {
     workspaceId,
     enabled: false,
+    provider: "cloudflare",
+    hasApiKey: false,
+    apiKeyMask: null,
     businessName: "this business",
     scopeDescription: "",
     systemPrompt: "",

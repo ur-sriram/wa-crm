@@ -15,13 +15,14 @@ import {
 import { retrieveContext } from "./rag";
 import { buildSystemPrompt } from "./system-prompt";
 import { cachePrefixes } from "./config";
-import { gatewayRunOptions, FALLBACK_GENERATOR } from "./gateway";
+import { parseToolArgs, runProviderCompletion } from "./providers";
+import type { AgentTurnMessage } from "./providers";
 import { executeTool, buildDefaultRegistry, listWorkspaceWebhookTools, workspaceToolToSchema } from "./tools";
 import { customerPhoneFromJid } from "./util";
 
 const registry = buildDefaultRegistry();
 const MAX_TURNS = 6; // multi-step shopping workflow depth (search -> stock -> profile -> cart -> calculate -> order/QR)
-const MAX_REPLY_TOKENS = 700;
+const MAX_REPLY_TOKENS = 2048; // gives Gemma 4 / Gemini room for reasoning + tool calls + final reply
 const MAX_INPUT_CHARS = 4000;
 const MAX_THREAD_CHARS = 2400;
 const THREAD_MESSAGE_LIMIT = 8;
@@ -35,6 +36,16 @@ const CLARIFY_REPLY =
 /** Greetings stay greetings; other small talk must not get a canned greeting. */
 function isGreeting(message: string): boolean {
   return /^(?:hi+|hello|hey|hiya|good (?:morning|afternoon|evening))\b[\s!.,?]*$/i.test(message.trim());
+}
+
+export function hasCatalogueIntent(message: string): boolean {
+  return /\b(?:catalo(?:g|gue|uge)|catl?o(?:g|gue|ugue|uge)|brochure|pdf|price\s*list)\b/i.test(message);
+}
+
+export function hasStoreInfoIntent(message: string): boolean {
+  return /\b(?:where\s+is\s+(?:the\s+|your\s+)?(?:shop|store|outlet|branch)|(?:shop|store)\s+(?:address|location|timings|hours)|opening\s+hours|contact\s+number|support\s+phone)\b/i.test(
+    message,
+  );
 }
 
 interface ProductSearchToolResult {
@@ -147,15 +158,19 @@ export async function handleAgentMessage(
   // ── 1b) Conversation thread — gives the model continuity for follow-ups
   // like "and shipping?" without a full message-history tool call, and
   // grounds the RAG query in what the customer was actually asking about. ──
-  const thread = input.conversationId ? await loadConversationThread(env, input, THREAD_MESSAGE_LIMIT) : "";
+  const thread = input.conversationId ? await loadConversationThread(env, input, THREAD_MESSAGE_LIMIT, message) : "";
   const fullThread = [commerceState.summaryText, thread].filter(Boolean).join("\n\n");
   const query = thread ? `${thread}\n\n${message}` : message;
 
   // ── 2) Parallel Guardrail Gate, Tool Lookup, and RAG Context Retrieval for minimum latency ──
   const [gate, workspaceTools, context] = await Promise.all([
-    classifyIntent(env, config, message),
+    classifyIntent(env, config, message, {
+      hasCommerceSettings: commerceState.hasCommerceSettings,
+      activeSession: commerceState.activeSession,
+      recentThread: thread,
+    }),
     listWorkspaceWebhookTools(env, config.workspaceId),
-    retrieveContext(env, config, query),
+    retrieveContext(env, config, query).catch(() => [] as RetrievedChunk[]),
   ]);
 
   if (!gate.allowed) {
@@ -170,58 +185,117 @@ export async function handleAgentMessage(
     ...workspaceTools.map(workspaceToolToSchema),
   ];
 
-  // ── No grounding: the tool-only branch. A reply survives only if the
-  //    model actually used a tool (order lookup, profile, ...) — otherwise
-  //    the model's own knowledge is not allowed to answer, and we hand off.
-  if (context.length === 0) {
-    const { text, usedTools } = await generateReply(ctx, message, [], toolSchemas, fullThread);
-    const mediaAttachments = ctx.queuedMediaAttachments?.length ? ctx.queuedMediaAttachments : undefined;
-    if (usedTools.length === 0 || !text) {
-      if (shouldEscalateToHuman(message)) {
-        await registry.run("escalate_to_human", { reason: `Customer requested help from a human or expressed frustration: ${message}` }, ctx);
-        return { text: NO_INFO_REPLY, usedTools: ["escalate_to_human"], usedContext: [], blocked: false, cached: false, mediaAttachments };
-      }
-      // The model is allowed to skip tools for greetings, but NOT for product
-      // questions. Run the deterministic catalogue lookup ourselves so a
-      // "do u have hotbox" never collapses into a generic greeting just
-      // because the model omitted a tool call.
-      if (hasProductIntent(message)) {
-        const toolResult = await registry.run(
-          "search_products",
-          { query: normalizeProductQuery(message) },
-          ctx,
-        );
-        const productReply = formatProductSearchReply(toolResult);
-        if (productReply) {
-          return {
-            text: productReply,
-            usedTools: [...new Set([...usedTools, "search_products"])],
-            usedContext: [],
-            blocked: false,
-            cached: false,
-            mediaAttachments,
-          };
-        }
-      }
+  const { text, usedTools } = await generateReply(ctx, message, context, toolSchemas, fullThread);
+  if (usedTools.length === 0 || !text) {
+    const fallback = await resolveDeterministicFallback(ctx, message, usedTools, context, text);
+    if (fallback) return fallback;
+    if (context.length === 0) {
+      const mediaAttachments = ctx.queuedMediaAttachments?.length ? ctx.queuedMediaAttachments : undefined;
       if (isGreeting(message)) {
         return { text: text || GREETING_REPLY, usedTools, usedContext: [], blocked: false, cached: false, mediaAttachments };
       }
       return { text: text || CLARIFY_REPLY, usedTools, usedContext: [], blocked: false, cached: false, mediaAttachments };
     }
-    return { text: redactSensitive(text), usedTools, usedContext: [], blocked: false, cached: false, mediaAttachments };
   }
 
-  // ── 4+5) Grounded generation (context + tools, up to MAX_TURNS tool turns) ──
-  const { text, usedTools } = await generateReply(ctx, message, context, toolSchemas, fullThread);
   const safeText = redactSensitive(text || "Let me get a team member to help with that.");
   const mediaAttachments = ctx.queuedMediaAttachments?.length ? ctx.queuedMediaAttachments : undefined;
 
   // ── 6) Cache tool-free grounded answers only when commerce state isn't active ──
-  if (!skipReplyCache && usedTools.length === 0 && config.cacheTtlSeconds > 0) {
+  if (context.length > 0 && !skipReplyCache && usedTools.length === 0 && config.cacheTtlSeconds > 0) {
     await cache(env, config, cacheKey, safeText);
   }
 
   return { text: safeText, usedTools, usedContext: context, blocked: false, cached: false, mediaAttachments };
+}
+
+async function resolveDeterministicFallback(
+  ctx: AgentContext,
+  message: string,
+  usedTools: string[],
+  usedContext: RetrievedChunk[],
+  modelText: string,
+): Promise<AgentReply | null> {
+  if (shouldEscalateToHuman(message)) {
+    await registry.run("escalate_to_human", { reason: `Customer requested help from a human or expressed frustration: ${message}` }, ctx);
+    const mediaAttachments = ctx.queuedMediaAttachments?.length ? ctx.queuedMediaAttachments : undefined;
+    return {
+      text: NO_INFO_REPLY,
+      usedTools: [...new Set([...usedTools, "escalate_to_human"])],
+      usedContext,
+      blocked: false,
+      cached: false,
+      mediaAttachments,
+    };
+  }
+  if (hasCatalogueIntent(message)) {
+    const catRaw = await registry.run("get_catalogue", { attachCatalogueFile: "true" }, ctx);
+    let catData: { storeName?: string; catalogueIntro?: string; catalogueFileAttached?: boolean } = {};
+    try {
+      catData = JSON.parse(catRaw);
+    } catch {}
+    const mediaAttachments = ctx.queuedMediaAttachments?.length ? ctx.queuedMediaAttachments : undefined;
+    if (catData.catalogueFileAttached) {
+      return {
+        text:
+          modelText ||
+          `Here is the ${catData.storeName ?? "store"} product catalogue! ${catData.catalogueIntro ?? "Reply with a product code (e.g. PLS-0214) or quantities (e.g. PLS-0214 x2) to check availability and order."}`,
+        usedTools: [...new Set([...usedTools, "get_catalogue"])],
+        usedContext,
+        blocked: false,
+        cached: false,
+        mediaAttachments,
+      };
+    }
+  }
+  if (hasStoreInfoIntent(message) && !usedTools.includes("search_knowledge_base")) {
+    const kbRaw = await registry.run("search_knowledge_base", { query: message }, ctx);
+    try {
+      const kbData = JSON.parse(kbRaw) as {
+        storeInfo?: { storeName?: string; storeAddress?: string; supportPhone?: string; storeWebsite?: string } | null;
+        entries?: Array<{ title?: string; content?: string }>;
+      };
+      const parts: string[] = [];
+      if (kbData.storeInfo?.storeAddress) {
+        parts.push(
+          `${kbData.storeInfo.storeName || "Store"} address: ${kbData.storeInfo.storeAddress}${kbData.storeInfo.supportPhone ? ` (Phone: ${kbData.storeInfo.supportPhone})` : ""}`,
+        );
+      } else if (kbData.entries?.[0]?.content) {
+        parts.push(kbData.entries[0].content);
+      }
+      if (parts.length > 0) {
+        const mediaAttachments = ctx.queuedMediaAttachments?.length ? ctx.queuedMediaAttachments : undefined;
+        return {
+          text: modelText || parts.join("\n"),
+          usedTools: [...new Set([...usedTools, "search_knowledge_base"])],
+          usedContext,
+          blocked: false,
+          cached: false,
+          mediaAttachments,
+        };
+      }
+    } catch {}
+  }
+  if (hasProductIntent(message)) {
+    const toolResult = await registry.run(
+      "search_products",
+      { query: normalizeProductQuery(message) },
+      ctx,
+    );
+    const productReply = formatProductSearchReply(toolResult);
+    if (productReply) {
+      const mediaAttachments = ctx.queuedMediaAttachments?.length ? ctx.queuedMediaAttachments : undefined;
+      return {
+        text: productReply,
+        usedTools: [...new Set([...usedTools, "search_products"])],
+        usedContext,
+        blocked: false,
+        cached: false,
+        mediaAttachments,
+      };
+    }
+  }
+  return null;
 }
 
 async function loadCommerceStateContext(
@@ -237,6 +311,9 @@ async function loadCommerceStateContext(
         skuPrefix: commerceSettings.skuPrefix,
         catalogueMediaKey: commerceSettings.catalogueMediaKey,
         freeDeliveryThresholdCents: commerceSettings.freeDeliveryThresholdCents,
+        storeName: commerceSettings.storeName,
+        storeAddress: commerceSettings.storeAddress,
+        supportPhone: commerceSettings.supportPhone,
       })
       .from(commerceSettings)
       .where(eq(commerceSettings.workspaceId, workspaceId))
@@ -257,7 +334,7 @@ async function loadCommerceStateContext(
     const lines: string[] = [];
     if (settings) {
       lines.push(
-        `[STORE SHOPPING CONFIG] mode=${settings.shoppingMode}, sku_prefix=${settings.skuPrefix}, catalogue_pdf=${settings.catalogueMediaKey ? "available" : "none"}, free_shipping_above=₹${Math.round(settings.freeDeliveryThresholdCents / 100)}`,
+        `[STORE SHOPPING CONFIG] store=${settings.storeName}, mode=${settings.shoppingMode}, sku_prefix=${settings.skuPrefix}, catalogue_pdf=${settings.catalogueMediaKey ? "available" : "none"}, free_shipping_above=₹${Math.round(settings.freeDeliveryThresholdCents / 100)}${settings.storeAddress ? `, store_address=${settings.storeAddress}` : ""}${settings.supportPhone ? `, support_phone=${settings.supportPhone}` : ""}`,
       );
     }
     const cartItems = session?.cartJson ?? [];
@@ -286,7 +363,7 @@ async function generateReply(
 ): Promise<{ text: string; usedTools: string[] }> {
   const systemPrompt = buildSystemPrompt(ctx.config, context, context.length > 0);
   const userContent = thread ? `${thread}\n\n${message}` : message;
-  const chatMessages: any[] = [
+  const chatMessages: AgentTurnMessage[] = [
     { role: "system", content: systemPrompt },
     { role: "user", content: userContent },
   ];
@@ -295,55 +372,42 @@ async function generateReply(
   let finalText = "";
 
   for (let turn = 0; turn < MAX_TURNS; turn++) {
-    const body = {
+    const turnResult = await runProviderCompletion({
+      env: ctx.env,
+      config: ctx.config,
+      role: "generator",
       messages: chatMessages,
       tools: toolSchemas,
-      max_tokens: MAX_REPLY_TOKENS,
-    };
-    const runOptions = gatewayRunOptions(ctx.env, ctx.workspaceId, "generator");
+      maxTokens: MAX_REPLY_TOKENS,
+    });
 
-    let result: any;
-    try {
-      result = await ctx.env.AI.run(ctx.config.models.generator, body, runOptions);
-    } catch {
-      // Primary model failed (after the gateway's own retries) — fail down to
-      // a lighter model rather than letting the reply die for the customer.
-      result = await ctx.env.AI.run(FALLBACK_GENERATOR, body, runOptions);
-    }
-
-    const toolCalls: any[] = result?.tool_calls ?? [];
-    if (toolCalls.length === 0) {
-      finalText = String(result?.response ?? "").trim();
+    if (turnResult.toolCalls.length === 0) {
+      finalText = turnResult.text;
       break;
     }
 
-    for (const call of toolCalls) {
-      const name = String(call?.name ?? "");
-      if (!name) continue;
-      const args = parseToolArgs(call?.arguments);
-      const output = await executeTool(ctx.env, ctx.workspaceId, name, args, ctx, registry);
-      usedTools.push(name);
-      chatMessages.push({ role: "assistant", content: null, tool_calls: [call] });
-      chatMessages.push({ role: "tool", name, content: output });
+    chatMessages.push({
+      role: "assistant",
+      content: turnResult.text || null,
+      toolCalls: turnResult.toolCalls,
+    });
+
+    for (const call of turnResult.toolCalls) {
+      const output = await executeTool(ctx.env, ctx.workspaceId, call.name, call.arguments, ctx, registry);
+      usedTools.push(call.name);
+      chatMessages.push({
+        role: "tool",
+        toolCallId: call.id,
+        name: call.name,
+        content: output,
+      });
     }
   }
 
   return { text: finalText, usedTools };
 }
 
-/** Workers AI can hand tool arguments back as a string or an object. */
-export function parseToolArgs(argumentsRaw: any): Record<string, any> {
-  if (argumentsRaw && typeof argumentsRaw === "object") return argumentsRaw;
-  if (typeof argumentsRaw === "string") {
-    try {
-      const parsed = JSON.parse(argumentsRaw);
-      return parsed && typeof parsed === "object" ? parsed : {};
-    } catch {
-      return {};
-    }
-  }
-  return {};
-}
+export { parseToolArgs };
 
 /**
  * Loads the tail of a conversation (most recent `limit` messages, oldest
@@ -355,6 +419,7 @@ async function loadConversationThread(
   env: AgentEnv,
   input: AgentInput,
   limit: number,
+  currentMessage?: string,
   maxChars = MAX_THREAD_CHARS,
 ): Promise<string> {
   if (!input.conversationId) return "";
@@ -368,10 +433,20 @@ async function loadConversationThread(
       .limit(limit)
       .all();
 
-    const parts = rows
-      .filter((r) => r.body)
-      .reverse()
-      .map((r) => `${r.direction === "in" ? "Customer" : "Agent"}: ${r.body}`);
+    const ordered = rows.filter((r) => r.body).reverse();
+    // syncIncomingMessage stores the just-arrived inbound message before
+    // maybeAiAutoReply runs; strip that trailing duplicate so the model
+    // sees previous turns only once.
+    if (
+      currentMessage &&
+      ordered.length > 0 &&
+      ordered[ordered.length - 1].direction === "in" &&
+      ordered[ordered.length - 1].body?.trim() === currentMessage.trim()
+    ) {
+      ordered.pop();
+    }
+
+    const parts = ordered.map((r) => `${r.direction === "in" ? "Customer" : "Agent"}: ${r.body}`);
     if (parts.length === 0) return "";
 
     let text = `[Previous messages]\n${parts.join("\n")}`;

@@ -153,7 +153,7 @@ export function OrderDetailSheet({
       triggerOrderQrFn({ data: { workspaceId, orderId: orderId!, sendWhatsapp: true } }),
     onSuccess: () => {
       refreshAll()
-      toast.success("UPI payment QR generated")
+      toast.success("Stripe Dynamic QR generated")
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Failed to generate QR"),
   })
@@ -319,7 +319,7 @@ export function OrderDetailSheet({
             <div className="flex flex-col gap-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="flex items-center gap-1.5 text-sm font-semibold">
-                  <QrCodeIcon className="size-4" /> Cashfree UPI Payment
+                  <QrCodeIcon className="size-4" /> Stripe Dynamic QR Payment
                 </h4>
                 <div className="flex flex-wrap gap-2">
                   {order.paymentStatus !== "paid" && order.status !== "cancelled" && (
@@ -331,7 +331,7 @@ export function OrderDetailSheet({
                       onClick={() => qrMutation.mutate()}
                     >
                       {qrMutation.isPending && <Loader2Icon className="me-1.5 size-3.5 animate-spin" />}
-                      {latestPayment ? "Regenerate & Send QR" : "Generate & Send UPI QR"}
+                      {latestPayment ? "Regenerate & Send QR" : "Generate & Send QR"}
                     </Button>
                   )}
                   <Button
@@ -352,7 +352,7 @@ export function OrderDetailSheet({
               </div>
 
               {detail.payments.length === 0 ? (
-                <p className="text-xs text-muted-foreground">No Cashfree payment session created yet.</p>
+                <p className="text-xs text-muted-foreground">No Stripe Checkout QR session created yet.</p>
               ) : (
                 <div className="flex flex-col gap-2">
                   {detail.payments.map((p) => (
@@ -364,7 +364,7 @@ export function OrderDetailSheet({
                         {p.qrImageKey && (
                           <img
                             src={waApi.mediaUrl(p.qrImageKey)}
-                            alt="UPI QR"
+                            alt="Stripe Dynamic QR"
                             className="size-16 rounded border border-border bg-white object-contain p-1"
                           />
                         )}
@@ -372,8 +372,18 @@ export function OrderDetailSheet({
                           <span className="font-mono font-medium">{p.cfOrderId}</span>
                           {p.cfPaymentId && (
                             <span className="text-muted-foreground">
-                              CF Payment: {p.cfPaymentId} {p.bankReference ? `· UTR ${p.bankReference}` : ""}
+                              PaymentIntent: {p.cfPaymentId} {p.bankReference ? `· Ref ${p.bankReference}` : ""}
                             </span>
+                          )}
+                          {p.paymentUrl && (
+                            <a
+                              href={p.paymentUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-primary underline underline-offset-2"
+                            >
+                              Open Stripe Checkout Link
+                            </a>
                           )}
                           {p.failureReason && (
                             <span className="text-destructive">{p.failureReason}</span>

@@ -41,6 +41,10 @@ export const AgentConfigBodySchema = z
   .object({
     workspaceId,
     enabled: z.boolean().optional(),
+    provider: z.enum(["cloudflare", "gemini", "openai", "openrouter", "custom_openai"]).optional(),
+    apiBaseUrl: z.string().nullable().optional(),
+    apiKey: z.string().nullable().optional(),
+    clearApiKey: z.boolean().optional(),
     businessName: z.string().nullable().optional(),
     scopeDescription: z.string().nullable().optional(),
     systemPrompt: z.string().nullable().optional(),

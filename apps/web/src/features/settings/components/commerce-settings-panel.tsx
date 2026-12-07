@@ -13,9 +13,12 @@ import {
 } from "@workspace/ui/components/select"
 import { Separator } from "@workspace/ui/components/separator"
 import { Textarea } from "@workspace/ui/components/textarea"
-import { Loader2Icon, ShieldAlertIcon, StoreIcon } from "lucide-react"
+import { FileTextIcon, FolderOpenIcon, Loader2Icon, ShieldAlertIcon, StoreIcon, XIcon } from "lucide-react"
 import { toast } from "sonner"
+import { Badge } from "@workspace/ui/components/badge"
+import { MediaPickerDialog } from "@/features/media/components/media-picker-dialog"
 import { UploadAssetButton } from "@/features/media/components/upload-asset-button"
+import { createMediaAsset } from "@/features/media/hooks/use-media-assets"
 import {
   getCommerceSettingsFn,
   updateCommerceSettingsFn,
@@ -63,8 +66,9 @@ export function CommerceSettingsPanel({ workspaceId }: { workspaceId: string }) 
     "hybrid"
   )
   const [upiEnabled, setUpiEnabled] = useState(true)
-  const [cashfreeEnv, setCashfreeEnv] = useState<"sandbox" | "production">("sandbox")
+  const [stripeEnv, setStripeEnv] = useState<"test" | "live">("test")
   const [defaultWaSessionId, setDefaultWaSessionId] = useState("")
+  const [pickerOpen, setPickerOpen] = useState(false)
 
   useEffect(() => {
     const s = query.data?.settings
@@ -90,7 +94,7 @@ export function CommerceSettingsPanel({ workspaceId }: { workspaceId: string }) 
     setAutoCancelStages(s.autoCancelAllowedStages)
     setShoppingMode(s.shoppingMode)
     setUpiEnabled(s.upiEnabled)
-    setCashfreeEnv(s.cashfreeEnv)
+    setStripeEnv(s.stripeEnv)
     setDefaultWaSessionId(s.defaultWaSessionId)
   }, [query.data])
 
@@ -124,7 +128,9 @@ export function CommerceSettingsPanel({ workspaceId }: { workspaceId: string }) 
           autoCancelAllowedStages: autoCancelStages,
           shoppingMode,
           upiEnabled,
-          cashfreeEnv,
+          paymentGateway: "stripe",
+          stripeEnv,
+          cashfreeEnv: "sandbox",
           defaultWaSessionId: defaultWaSessionId === "__none__" ? "" : defaultWaSessionId,
         },
       }),
@@ -162,11 +168,11 @@ export function CommerceSettingsPanel({ workspaceId }: { workspaceId: string }) 
       <div className="flex items-center justify-between gap-2">
         <div>
           <h2 className="flex items-center gap-2 text-lg font-semibold">
-            <StoreIcon className="size-5" /> Store, Billing &amp; Cashfree UPI Settings
+            <StoreIcon className="size-5" /> Store, Billing &amp; Stripe Payment Settings
           </h2>
           <p className="text-sm text-muted-foreground">
-            Configure PLS Super Bazar store details, shipping thresholds, catalogue defaults, and
-            Cashfree UPI payment behavior.
+            Configure PLS Super Bazar store details, shipping thresholds, Media Gallery catalogue, and
+            Stripe Dynamic QR checkout behavior.
           </p>
         </div>
         <Button type="submit" disabled={saveMutation.isPending}>
@@ -298,21 +304,67 @@ export function CommerceSettingsPanel({ workspaceId }: { workspaceId: string }) 
         </div>
 
         <div className="md:col-span-2 flex flex-col gap-1.5">
-          <Label htmlFor="cs-cat-key">Catalogue PDF / Media Key (B2 Storage)</Label>
-          <div className="flex items-center gap-2">
-            <Input
-              id="cs-cat-key"
-              value={catalogueMediaKey}
-              onChange={(e) => setCatalogueMediaKey(e.target.value)}
-              placeholder="Upload catalogue PDF or paste B2 key..."
-            />
-            <UploadAssetButton
-              onUploaded={(asset) => {
-                setCatalogueMediaKey(asset.mediaKey)
-                toast.success("Catalogue uploaded — click Save Commerce Settings")
-              }}
-            />
+          <Label>Catalogue PDF (Stored in Database / Media Gallery)</Label>
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-muted/20 p-2.5">
+            {catalogueMediaKey ? (
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <FileTextIcon className="size-4 shrink-0 text-primary" />
+                <span className="truncate text-sm font-medium">
+                  {catalogueMediaKey.split("/").pop() || catalogueMediaKey}
+                </span>
+                <Badge variant="secondary" className="shrink-0 text-[11px]">
+                  In Gallery DB
+                </Badge>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  title="Unlink catalogue"
+                  onClick={() => setCatalogueMediaKey("")}
+                >
+                  <XIcon className="size-3.5" />
+                </Button>
+              </div>
+            ) : (
+              <span className="flex-1 text-xs text-muted-foreground">
+                No catalogue selected — pick from Media Gallery or upload once to reuse automatically.
+              </span>
+            )}
+            <div className="flex items-center gap-2">
+              <Button type="button" variant="outline" size="sm" onClick={() => setPickerOpen(true)}>
+                <FolderOpenIcon className="me-1.5 size-3.5" />
+                Pick from Gallery
+              </Button>
+              <UploadAssetButton
+                onUploaded={async (asset) => {
+                  await createMediaAsset({
+                    data: {
+                      workspaceId,
+                      mediaKey: asset.mediaKey,
+                      mediaMime: asset.mediaMime,
+                      mediaType: asset.mediaType,
+                      fileName: asset.fileName,
+                      fileSizeBytes: asset.fileSizeBytes,
+                    },
+                  }).catch(() => {})
+                  queryClient.invalidateQueries({ queryKey: ["media-assets", workspaceId] })
+                  setCatalogueMediaKey(asset.mediaKey)
+                  toast.success("Catalogue saved to Media Gallery — click Save Commerce Settings")
+                }}
+              />
+            </div>
           </div>
+          <MediaPickerDialog
+            workspaceId={workspaceId}
+            open={pickerOpen}
+            onOpenChange={setPickerOpen}
+            defaultFilter="document"
+            pickedToast="Catalogue added to Media Gallery and selected"
+            onPick={(asset) => {
+              setCatalogueMediaKey(asset.mediaKey)
+              toast.success("Catalogue selected from Media Gallery — click Save Commerce Settings")
+            }}
+          />
         </div>
 
         <div className="col-span-full flex flex-col gap-1.5">
@@ -426,44 +478,45 @@ export function CommerceSettingsPanel({ workspaceId }: { workspaceId: string }) 
 
       <Separator />
 
-      {/* Cashfree UPI */}
+      {/* Stripe Dynamic QR Gateway */}
       <div className="flex flex-col gap-3">
-        <h3 className="text-sm font-semibold">Cashfree UPI Payment Gateway</h3>
+        <h3 className="text-sm font-semibold">Stripe Dynamic QR Payment Gateway</h3>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div className="flex flex-col gap-1.5">
-            <Label>Cashfree Environment</Label>
+            <Label>Stripe Environment</Label>
             <Select
-              value={cashfreeEnv}
-              onValueChange={(v) => setCashfreeEnv((v ?? "sandbox"))}
+              value={stripeEnv}
+              onValueChange={(v) => setStripeEnv((v ?? "test"))}
             >
               <SelectTrigger>
                 <SelectValue>
-                  {cashfreeEnv === "production"
-                    ? "Production (Live UPI Payments)"
-                    : "Sandbox (Test Mode)"}
+                  {stripeEnv === "live"
+                    ? "Live (Production Payments)"
+                    : "Test Mode (Stripe Sandbox)"}
                 </SelectValue>
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="sandbox">Sandbox (Test Mode)</SelectItem>
-                <SelectItem value="production">Production (Live UPI Payments)</SelectItem>
+                <SelectItem value="test">Test Mode (Stripe Sandbox)</SelectItem>
+                <SelectItem value="live">Live (Production Payments)</SelectItem>
               </SelectContent>
             </Select>
           </div>
           <div className="flex items-end pb-2">
             <label className="flex items-center gap-2 text-sm font-medium">
               <Checkbox checked={upiEnabled} onCheckedChange={(c) => setUpiEnabled(!!c)} />
-              Enable Cashfree Dynamic UPI QR Checkout on WhatsApp
+              Enable Stripe Dynamic QR &amp; Checkout Link on WhatsApp
             </label>
           </div>
         </div>
         <div className="flex items-start gap-2 rounded-xl border border-border bg-muted/30 p-3 text-xs text-muted-foreground">
           <ShieldAlertIcon className="mt-0.5 size-4 shrink-0" />
           <div>
-            API secrets (<code>CASHFREE_CLIENT_ID</code>, <code>CASHFREE_CLIENT_SECRET</code>,{" "}
-            <code>CASHFREE_WEBHOOK_SECRET</code>) are stored strictly in Cloudflare Worker secrets
-            (or <code>apps/worker/.dev.vars</code> locally) and are never exposed to client
-            browsers. Point your Cashfree webhook URL to{" "}
-            <code>{`<worker-url>/webhooks/cashfree`}</code>.
+            API secrets (<code>STRIPE_SECRET_KEY</code>, <code>STRIPE_WEBHOOK_SECRET</code>) are
+            stored strictly in Cloudflare Worker secrets (or <code>apps/worker/.dev.vars</code>{" "}
+            locally) and are never exposed to client browsers. Point your Stripe webhook endpoint
+            to <code>{`<worker-url>/webhooks/stripe`}</code> (listening for{" "}
+            <code>checkout.session.completed</code>, <code>checkout.session.expired</code>, and{" "}
+            <code>charge.refunded</code>).
           </div>
         </div>
       </div>

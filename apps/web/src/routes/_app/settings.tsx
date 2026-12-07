@@ -22,6 +22,7 @@ import {
 } from "@/features/settings/hooks/use-settings"
 import { WebhookList } from "@/features/settings/components/webhook-list"
 import { CommerceSettingsPanel } from "@/features/settings/components/commerce-settings-panel"
+import { AiProviderSettingsPanel } from "@/features/settings/components/ai-provider-settings-panel"
 import {
   CreateWebhookDialog
   
@@ -61,9 +62,9 @@ import {
 // person in it.
 export const Route = createFileRoute("/_app/settings")({
   staticData: { title: "Settings" },
-  validateSearch: (search: Record<string, unknown>): { tab?: "workspace" | "commerce" | "team" | "webhooks" } => {
+  validateSearch: (search: Record<string, unknown>): { tab?: "workspace" | "commerce" | "ai" | "team" | "webhooks" } => {
     const tab = search.tab
-    return tab === "commerce" || tab === "team" || tab === "webhooks" ? { tab } : {}
+    return tab === "commerce" || tab === "ai" || tab === "team" || tab === "webhooks" ? { tab } : {}
   },
   component: SettingsPage,
 })
@@ -74,7 +75,7 @@ function SettingsPage() {
   })
   const queryClient = useQueryClient()
   const { tab: requestedTab } = Route.useSearch()
-  const [tab, setTab] = useState<"workspace" | "commerce" | "team" | "webhooks">(requestedTab ?? "workspace")
+  const [tab, setTab] = useState<"workspace" | "commerce" | "ai" | "team" | "webhooks">(requestedTab ?? "workspace")
   useEffect(() => {
     if (requestedTab) setTab(requestedTab)
   }, [requestedTab])
@@ -246,7 +247,8 @@ function SettingsPage() {
       <Tabs value={tab} onValueChange={(value) => setTab(value ?? "workspace")}>
         <TabsList className="max-w-full overflow-x-auto">
           <TabsTrigger value="workspace">Workspace</TabsTrigger>
-          <TabsTrigger value="commerce">Commerce &amp; UPI</TabsTrigger>
+          <TabsTrigger value="commerce">Commerce &amp; Stripe</TabsTrigger>
+          <TabsTrigger value="ai">AI Provider</TabsTrigger>
           <TabsTrigger value="team">Team</TabsTrigger>
           <TabsTrigger value="webhooks">Webhooks</TabsTrigger>
         </TabsList>
@@ -386,6 +388,10 @@ function SettingsPage() {
 
         <TabsContent value="commerce" className="flex flex-col gap-4">
           <CommerceSettingsPanel workspaceId={workspaceId} />
+        </TabsContent>
+
+        <TabsContent value="ai" className="flex flex-col gap-4">
+          <AiProviderSettingsPanel workspaceId={workspaceId} />
         </TabsContent>
       </Tabs>
     </div>

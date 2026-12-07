@@ -454,7 +454,7 @@ export const triggerOrderQrFn = createServerFn({ method: "POST" })
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ userId, sendWhatsapp: data.sendWhatsapp ?? true }),
       })
-    }, "Couldn't generate Cashfree UPI QR.")
+    }, "Couldn't generate Stripe Dynamic QR.")
   )
 
 export const verifyOrderPaymentFn = createServerFn({ method: "POST" })
@@ -471,7 +471,7 @@ export const verifyOrderPaymentFn = createServerFn({ method: "POST" })
           body: JSON.stringify({ userId }),
         }
       )
-    }, "Couldn't verify Cashfree payment status.")
+    }, "Couldn't verify Stripe payment status.")
   )
 
 export const cancelOrderAdminFn = createServerFn({ method: "POST" })

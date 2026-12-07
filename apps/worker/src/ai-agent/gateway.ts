@@ -1,12 +1,10 @@
 import type { AgentEnv } from "./types";
-import { ACTIVE_GENERATOR_MODEL } from "./config";
 
-// Fallback used when the primary generator model errors out (dynamic-routing
-// lever #2, after AI Gateway's own retries). Same function-calling family, so
-// the tool loop behaves identically; just smaller/cheaper.
-// Keep this widened to string because the Workers Types package can lag behind
-// newly released model ids even though Workers AI accepts them at runtime.
-export const FALLBACK_GENERATOR: string = ACTIVE_GENERATOR_MODEL;
+// Fallback used when the primary Cloudflare generator model errors out or
+// returns empty output (dynamic-routing lever #2, after AI Gateway's own
+// retries). Distinct from Gemma 4 so an outage on one model fails over to a
+// separate function-calling family.
+export const FALLBACK_GENERATOR = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 
 /**
  * Builds the AI Gateway options passed as the 3rd arg to `env.AI.run()`.

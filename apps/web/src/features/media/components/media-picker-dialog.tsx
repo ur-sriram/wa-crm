@@ -36,15 +36,19 @@ export function MediaPickerDialog({
   open,
   onOpenChange,
   onPick,
+  defaultFilter = "all",
+  pickedToast = "Uploaded — attached to this template",
 }: {
   workspaceId: string
   open: boolean
   onOpenChange: (open: boolean) => void
   onPick: (asset: PickedMedia) => void
+  defaultFilter?: AssetFilter
+  pickedToast?: string
 }) {
   const queryClient = useQueryClient()
   const [query, setQuery] = useState("")
-  const [filter, setFilter] = useState<AssetFilter>("all")
+  const [filter, setFilter] = useState<AssetFilter>(defaultFilter)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [uploading, setUploading] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -68,9 +72,9 @@ export function MediaPickerDialog({
   useEffect(() => {
     if (!open) return
     setQuery("")
-    setFilter("all")
+    setFilter(defaultFilter)
     setSelectedId(null)
-  }, [open])
+  }, [open, defaultFilter])
 
   const selected = assets.find((a) => a.id === selectedId) ?? null
 
@@ -114,7 +118,7 @@ export function MediaPickerDialog({
       })
       onOpenChange(false)
       if (created) setSelectedId(created.id)
-      toast.success("Uploaded — attached to this template")
+      toast.success(pickedToast)
     } catch (err: any) {
       toast.error(err?.message ?? "Upload failed.")
     } finally {

@@ -21,16 +21,21 @@ export interface AgentEnv {
   B2_BUCKET?: string;
   B2_KEY_ID?: string;
   B2_APPLICATION_KEY?: string;
-  CASHFREE_CLIENT_ID?: string;
-  CASHFREE_CLIENT_SECRET?: string;
-  CASHFREE_WEBHOOK_SECRET?: string;
-  CASHFREE_ENV?: string;
+  GEMINI_API_KEY?: string;
+  OPENAI_API_KEY?: string;
+  OPENROUTER_API_KEY?: string;
+  STRIPE_SECRET_KEY?: string;
+  STRIPE_WEBHOOK_SECRET?: string;
+  STRIPE_SUCCESS_URL?: string;
+  STRIPE_CANCEL_URL?: string;
 }
+
+export type AgentProvider = "cloudflare" | "gemini" | "openai" | "openrouter" | "custom_openai";
 
 export interface AgentModels {
   /** Small/cheap model used for intent gating — called on EVERY message. */
   classifier: string;
-  /** Main reply model — supports Workers AI function calling. */
+  /** Main reply model — supports Workers AI / external provider function calling. */
   generator: string;
   /** Embedding model for RAG — must match the AGENT_VECTORIZE index dims. */
   embedding: string;
@@ -39,6 +44,12 @@ export interface AgentModels {
 export interface AgentConfig {
   workspaceId: string;
   enabled: boolean;
+  provider?: AgentProvider;
+  apiBaseUrl?: string;
+  /** Internal server-only API key (never returned to browser clients). */
+  apiKey?: string;
+  hasApiKey?: boolean;
+  apiKeyMask?: string | null;
   businessName: string;
   /** Short description of what this business's support scope covers. */
   scopeDescription: string;
