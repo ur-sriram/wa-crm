@@ -232,6 +232,20 @@
       "when": 1796579883986,
       "tag": "0035_special_emma_frost",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "6",
+      "when": 1796656425808,
+      "tag": "0036_magenta_the_call",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "6",
+      "when": 1796666576495,
+      "tag": "0037_charming_hawkeye",
+      "breakpoints": true
     }
   ]
 }

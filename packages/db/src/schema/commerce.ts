@@ -80,6 +80,11 @@ export const commerceSettings = sqliteTable("commerce_settings", {
   cashfreeEnv: text("cashfree_env", { enum: ["sandbox", "production"] })
     .notNull()
     .default("sandbox"),
+  delhiveryEnabled: integer("delhivery_enabled", { mode: "boolean" }).notNull().default(true),
+  delhiveryMode: text("delhivery_mode", { enum: ["test", "live"] })
+    .notNull()
+    .default("test"),
+  delhiveryPickupLocation: text("delhivery_pickup_location"),
   defaultWaSessionId: text("default_wa_session_id").references(() => waSessions.id, { onDelete: "set null" }),
   createdAt: integer("created_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),
   updatedAt: integer("updated_at", { mode: "timestamp" }).notNull().default(sql`(unixepoch())`),

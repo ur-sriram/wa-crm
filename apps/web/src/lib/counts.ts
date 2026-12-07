@@ -42,6 +42,10 @@ export const COUNTER = {
   ordersProcessing: "orders_processing", // workspace
   ordersDelivered: "orders_delivered", // workspace
   ordersCancelled: "orders_cancelled", // workspace
+  ticketsPending: "tickets_pending", // workspace (issue + progress)
+  ticketsIssue: "tickets_issue", // workspace
+  ticketsProgress: "tickets_progress", // workspace
+  ticketsCompleted: "tickets_completed", // workspace
 } as const
 
 export type CounterName = (typeof COUNTER)[keyof typeof COUNTER]
