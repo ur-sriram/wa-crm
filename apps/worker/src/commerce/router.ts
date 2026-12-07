@@ -1,32 +1,30 @@
 import { createDb, formatMoney, ORDER_STATUS_LABELS  } from "@workspace/db";
 import type {OrderStatus} from "@workspace/db";
 import type { Env } from "../index";
-import { createB2Storage } from "../lib/b2-storage";
-import { assertCallerWorkspace  } from "../security";
-import type {Caller} from "../security";
+import { createMediaStorage } from "../lib/media-storage";
+import { assertCallerWorkspace } from "../security";
+import type { Caller } from "../security";
 import { expireStaleReservations, findOrder } from "./order-service";
 import {
   cancelOrderAndMaybeRefund,
   createPaymentQrForOrder,
-  processCashfreeWebhook,
+  processStripeWebhook,
   verifyOrderPaymentStatus,
 } from "./payment-service";
 import { sendWhatsappCommerceMessage } from "./whatsapp-notify";
 
-export async function handleCashfreeWebhookRequest(request: Request, env: Env): Promise<Response> {
+export async function handleStripeWebhookRequest(request: Request, env: Env): Promise<Response> {
   const rawBody = await request.text();
-  const signatureHeader = request.headers.get("x-webhook-signature");
-  const timestampHeader = request.headers.get("x-webhook-timestamp");
+  const signatureHeader = request.headers.get("stripe-signature");
   const db = createDb(env.DB);
 
-  const res = await processCashfreeWebhook(db, env, {
+  const res = await processStripeWebhook(db, env, {
     rawBody,
     signatureHeader,
-    timestampHeader,
   });
 
   if (!res.verified) {
-    return Response.json({ ok: false, error: "Invalid webhook signature" }, { status: 401 });
+    return Response.json({ ok: false, error: "Invalid Stripe webhook signature" }, { status: 401 });
   }
 
   if (res.paidOrder) {
@@ -51,7 +49,7 @@ export async function handleCashfreeWebhookRequest(request: Request, env: Env): 
       sendKind: "auto",
       text: [
         `Refund processed for order *${res.refundedOrder.orderNumber}*.`,
-        `Amount: ${formatMoney(res.refundedOrder.totalCents, res.refundedOrder.currency)}. It will reflect in your UPI account shortly.`,
+        `Amount: ${formatMoney(res.refundedOrder.totalCents, res.refundedOrder.currency)}. It will reflect in your payment method shortly.`,
       ].join("\n"),
     });
   }
@@ -111,14 +109,14 @@ export async function handleCommerceRoute(
       const userId = typeof body.userId === "string" ? body.userId : null;
       const sendWhatsapp = body.sendWhatsapp !== false;
       const forceNew = body.forceNew === true;
-      const b2 = createB2Storage(env);
+      const storage = createMediaStorage(env);
 
       const res = await createPaymentQrForOrder(db, env, wsId, {
         orderIdOrNumber: orderId,
         forceNew,
         storage: {
           put: (key, bytes, contentType) =>
-            b2.put(key, bytes, contentType ? { httpMetadata: { contentType } } : undefined),
+            storage.put(key, bytes, contentType ? { httpMetadata: { contentType } } : undefined),
         },
         actorType: userId ? "admin" : "agent",
         actorId: userId,
@@ -126,10 +124,13 @@ export async function handleCommerceRoute(
 
       if (sendWhatsapp && res.payment.qrImageKey) {
         const caption = [
-          `Here is your secure Cashfree UPI QR code for Order *${res.order.orderNumber}*.`,
+          `Here is your secure Stripe Dynamic QR code for Order *${res.order.orderNumber}*.`,
           `Amount payable: *${formatMoney(res.order.totalCents, res.order.currency)}*`,
+          res.payment.paymentUrl ? `Or pay directly: ${res.payment.paymentUrl}` : null,
           `Please scan and pay to confirm your order.`,
-        ].join("\n");
+        ]
+          .filter(Boolean)
+          .join("\n");
         await sendWhatsappCommerceMessage(db, env, {
           workspaceId: wsId,
           phoneOrJid: res.order.customerPhoneSnapshot,

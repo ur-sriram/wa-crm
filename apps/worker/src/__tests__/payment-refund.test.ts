@@ -16,13 +16,13 @@ import { createOrderFromCart, updateOrderStatusAndTracking } from "../commerce/o
 import {
   cancelOrderAndMaybeRefund,
   createPaymentQrForOrder,
-  processCashfreeWebhook,
+  processStripeWebhook,
   verifyOrderPaymentStatus,
 } from "../commerce/payment-service";
 
 const describeIf = nodeSqlite ? describe : describe.skip;
 
-async function signWebhook(ts: string, rawBody: string, secret: string): Promise<string> {
+async function signStripeWebhook(ts: number, rawBody: string, secret: string): Promise<string> {
   const enc = new TextEncoder();
   const key = await crypto.subtle.importKey(
     "raw",
@@ -31,21 +31,18 @@ async function signWebhook(ts: string, rawBody: string, secret: string): Promise
     false,
     ["sign"],
   );
-  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(`${ts}${rawBody}`));
-  let bin = "";
-  for (const b of new Uint8Array(sig)) bin += String.fromCharCode(b);
-  return btoa(bin);
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(`${ts}.${rawBody}`));
+  const hex = [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return `t=${ts},v1=${hex}`;
 }
 
 const TEST_ENV = {
-  CASHFREE_CLIENT_ID: "cf_test_id",
-  CASHFREE_CLIENT_SECRET: "cf_test_secret",
-  CASHFREE_WEBHOOK_SECRET: "cf_wh_secret",
-  CASHFREE_ENV: "sandbox",
+  STRIPE_SECRET_KEY: "sk_test_1234567890",
+  STRIPE_WEBHOOK_SECRET: "whsec_test_secret",
 };
 
-describeIf("payment-service and Cashfree orchestration", () => {
-  it("creates Cashfree UPI QR PNG, rejects bad webhooks & amount mismatches, and idempotently processes paid webhook", async () => {
+describeIf("payment-service and Stripe orchestration", () => {
+  it("creates Stripe Dynamic QR PNG, rejects bad webhooks & amount mismatches, and idempotently processes paid webhook", async () => {
     const { db, raw } = makeCommerceTestDb();
     try {
       await db.insert(commerceSettings).values({
@@ -83,16 +80,13 @@ describeIf("payment-service and Cashfree orchestration", () => {
       const uploaded: Array<{ key: string; bytes: number }> = [];
       const mockFetch: typeof fetch = async (input) => {
         const url = typeof input === "string" ? input : input.toString();
-        if (url.endsWith("/orders")) {
-          return new Response(
-            JSON.stringify({ order_id: "CF_ORD", payment_session_id: "sess_1", order_status: "ACTIVE" }),
-          );
-        }
-        if (url.endsWith("/orders/sessions")) {
+        if (url.endsWith("/v1/checkout/sessions")) {
           return new Response(
             JSON.stringify({
-              cf_payment_id: "556677",
-              data: { payload: { qrcode: "upi://pay?pa=pls@cashfree&am=700.00&cu=INR" } },
+              id: "cs_test_order_1",
+              url: "https://checkout.stripe.com/c/pay/cs_test_order_1",
+              payment_status: "unpaid",
+              status: "open",
             }),
           );
         }
@@ -110,6 +104,8 @@ describeIf("payment-service and Cashfree orchestration", () => {
       });
 
       expect(qrRes.reused).toBe(false);
+      expect(qrRes.payment.provider).toBe("stripe");
+      expect(qrRes.payment.paymentUrl).toBe("https://checkout.stripe.com/c/pay/cs_test_order_1");
       expect(qrRes.payment.qrImageKey).toContain(order.id);
       expect(uploaded[0]?.bytes).toBeGreaterThan(200);
 
@@ -122,26 +118,33 @@ describeIf("payment-service and Cashfree orchestration", () => {
       expect(reused.payment.id).toBe(qrRes.payment.id);
 
       // Forged webhook signature fails cleanly
-      const badWh = await processCashfreeWebhook(db, TEST_ENV, {
-        rawBody: JSON.stringify({ type: "PAYMENT_SUCCESS_WEBHOOK", data: { order: { order_id: qrRes.payment.cfOrderId } } }),
-        signatureHeader: "bad-sig",
-        timestampHeader: "1735000000",
+      const badWh = await processStripeWebhook(db, TEST_ENV, {
+        rawBody: JSON.stringify({ id: "evt_bad", type: "checkout.session.completed", data: { object: { id: qrRes.payment.cfOrderId } } }),
+        signatureHeader: "t=1735000000,v1=bad-sig",
+        nowSeconds: 1735000010,
       });
       expect(badWh.verified).toBe(false);
 
       // Mismatched amount webhook does NOT mark order paid
       const mismatchBody = JSON.stringify({
-        type: "PAYMENT_SUCCESS_WEBHOOK",
+        id: "evt_mismatch",
+        type: "checkout.session.completed",
         data: {
-          order: { order_id: qrRes.payment.cfOrderId, order_amount: 1, order_currency: "INR" },
-          payment: { cf_payment_id: "556677", payment_status: "SUCCESS", payment_amount: 1, payment_currency: "INR" },
+          object: {
+            id: qrRes.payment.cfOrderId,
+            object: "checkout.session",
+            payment_status: "paid",
+            payment_intent: "pi_mismatch_1",
+            amount_total: 100,
+            currency: "inr",
+          },
         },
       });
-      const ts1 = "1735000001";
-      const mismatchRes = await processCashfreeWebhook(db, TEST_ENV, {
+      const ts1 = 1735000001;
+      const mismatchRes = await processStripeWebhook(db, TEST_ENV, {
         rawBody: mismatchBody,
-        signatureHeader: await signWebhook(ts1, mismatchBody, TEST_ENV.CASHFREE_WEBHOOK_SECRET),
-        timestampHeader: ts1,
+        signatureHeader: await signStripeWebhook(ts1, mismatchBody, TEST_ENV.STRIPE_WEBHOOK_SECRET),
+        nowSeconds: ts1 + 5,
       });
       expect(mismatchRes.verified).toBe(true);
       expect(mismatchRes.paidOrder).toBeUndefined();
@@ -153,36 +156,38 @@ describeIf("payment-service and Cashfree orchestration", () => {
         .all();
       expect(mismatchLogs).toHaveLength(1);
 
-      // Valid signed PAYMENT_SUCCESS_WEBHOOK marks order paid + increments customer spend once
+      // Valid signed checkout.session.completed webhook marks order paid + increments customer spend once
       const successBody = JSON.stringify({
-        type: "PAYMENT_SUCCESS_WEBHOOK",
+        id: "evt_paid_1",
+        type: "checkout.session.completed",
+        created: 1735000002,
         data: {
-          order: { order_id: qrRes.payment.cfOrderId, order_amount: 700, order_currency: "INR" },
-          payment: {
-            cf_payment_id: "556678",
-            payment_status: "SUCCESS",
-            payment_amount: 700,
-            payment_currency: "INR",
-            bank_reference: "UTR998811",
+          object: {
+            id: qrRes.payment.cfOrderId,
+            object: "checkout.session",
+            payment_status: "paid",
+            payment_intent: "pi_paid_1",
+            amount_total: 70000,
+            currency: "inr",
           },
         },
       });
-      const ts2 = "1735000002";
-      const sig2 = await signWebhook(ts2, successBody, TEST_ENV.CASHFREE_WEBHOOK_SECRET);
-      const okRes = await processCashfreeWebhook(db, TEST_ENV, {
+      const ts2 = 1735000002;
+      const sig2 = await signStripeWebhook(ts2, successBody, TEST_ENV.STRIPE_WEBHOOK_SECRET);
+      const okRes = await processStripeWebhook(db, TEST_ENV, {
         rawBody: successBody,
         signatureHeader: sig2,
-        timestampHeader: ts2,
+        nowSeconds: ts2 + 5,
       });
       expect(okRes.verified).toBe(true);
       expect(okRes.paidOrder?.status).toBe("paid");
       expect(okRes.paidOrder?.paymentStatus).toBe("paid");
 
-      // Replay of same webhook is deduplicated
-      const replayRes = await processCashfreeWebhook(db, TEST_ENV, {
+      // Replay of same webhook event is deduplicated
+      const replayRes = await processStripeWebhook(db, TEST_ENV, {
         rawBody: successBody,
         signatureHeader: sig2,
-        timestampHeader: ts2,
+        nowSeconds: ts2 + 5,
       });
       expect(replayRes.duplicate).toBe(true);
 
@@ -197,7 +202,7 @@ describeIf("payment-service and Cashfree orchestration", () => {
     }
   });
 
-  it("handles server-side payment verification, pre-payment cancellation, and paid cancellation + Cashfree refund", async () => {
+  it("handles server-side payment verification, pre-payment session expiry, and paid cancellation + Stripe refund", async () => {
     const { db, raw } = makeCommerceTestDb();
     try {
       await db.insert(commerceSettings).values({ workspaceId: "ws1", storeName: "PLS Super Bazar" });
@@ -220,34 +225,45 @@ describeIf("payment-service and Cashfree orchestration", () => {
         pincode: "641011",
       });
 
-      let terminatedCalled = false;
-      const mockFetch: typeof fetch = async (input, init) => {
+      let expireCalled = false;
+      let sessionCounter = 0;
+      const mockFetch: typeof fetch = async (input) => {
         const url = typeof input === "string" ? input : input.toString();
-        if (url.endsWith("/orders") && init?.method === "POST") {
-          return new Response(JSON.stringify({ payment_session_id: "sess_2", order_status: "ACTIVE" }));
-        }
-        if (url.endsWith("/orders/sessions")) {
-          return new Response(JSON.stringify({ cf_payment_id: "777", data: { payload: { qrcode: "upi://pay?am=1000" } } }));
-        }
-        if (init?.method === "PATCH") {
-          terminatedCalled = true;
-          return new Response(JSON.stringify({ order_status: "TERMINATED" }));
-        }
-        if (url.endsWith("/payments")) {
-          return new Response(
-            JSON.stringify([
-              { cf_payment_id: "888", payment_status: "SUCCESS", payment_amount: 1000, bank_reference: "UTR123" },
-            ]),
-          );
-        }
-        if (url.endsWith("/refunds")) {
+        if (url.endsWith("/v1/checkout/sessions")) {
+          sessionCounter++;
           return new Response(
             JSON.stringify({
-              cf_refund_id: "CF_REF_99",
-              refund_id: "REF_1",
-              order_id: "CF_2",
-              refund_amount: 1000,
-              refund_status: "PENDING",
+              id: `cs_test_${sessionCounter}`,
+              url: `https://checkout.stripe.com/c/pay/cs_test_${sessionCounter}`,
+              payment_status: "unpaid",
+              status: "open",
+            }),
+          );
+        }
+        if (url.endsWith("/expire")) {
+          expireCalled = true;
+          return new Response(JSON.stringify({ id: "cs_test_1", status: "expired" }));
+        }
+        if (url.includes("/v1/checkout/sessions/cs_test_2?")) {
+          return new Response(
+            JSON.stringify({
+              id: "cs_test_2",
+              payment_status: "paid",
+              status: "complete",
+              payment_intent: { id: "pi_test_2" },
+              amount_total: 100000,
+              currency: "inr",
+            }),
+          );
+        }
+        if (url.endsWith("/v1/refunds")) {
+          return new Response(
+            JSON.stringify({
+              id: "re_test_99",
+              status: "pending",
+              amount: 100000,
+              currency: "inr",
+              payment_intent: "pi_test_2",
             }),
           );
         }
@@ -261,10 +277,10 @@ describeIf("payment-service and Cashfree orchestration", () => {
         fetchFn: mockFetch,
       });
       expect(unpaidCancel.cancelled).toBe(true);
-      expect(terminatedCalled).toBe(true);
+      expect(expireCalled).toBe(true);
       expect((await db.select().from(products).where(eq(products.id, "p2")).get())?.stockQuantity).toBe(10);
 
-      // Paid order flow with server verification + refund
+      // Paid order flow with server verification + Stripe refund
       const { order: ordPaid } = await createOrderFromCart(db, "ws1", {
         customerPhone: "919876500002",
         items: [{ sku: "PLS-0345", quantity: 2 }],
@@ -293,7 +309,7 @@ describeIf("payment-service and Cashfree orchestration", () => {
       expect(blocked.cancelled).toBe(false);
       expect(blocked.requiresManagerApproval).toBe(true);
 
-      // Reset to processing -> auto-cancel + initiate Cashfree refund allowed
+      // Reset to processing -> auto-cancel + initiate Stripe refund allowed
       await updateOrderStatusAndTracking(db, "ws1", ordPaid.id, { status: "processing" });
       const refunded = await cancelOrderAndMaybeRefund(db, TEST_ENV, "ws1", {
         orderIdOrNumber: ordPaid.id,
@@ -307,25 +323,52 @@ describeIf("payment-service and Cashfree orchestration", () => {
       expect((await db.select().from(products).where(eq(products.id, "p2")).get())?.stockQuantity).toBe(10);
 
       const refundRecord = await db.select().from(refunds).where(eq(refunds.orderId, ordPaid.id)).get();
-      expect(refundRecord?.cfRefundId).toBe("CF_REF_99");
+      expect(refundRecord?.cfRefundId).toBe("re_test_99");
 
       // Refund webhook completes refund
       const refBody = JSON.stringify({
-        type: "REFUND_STATUS_WEBHOOK",
+        id: "evt_ref_1",
+        type: "charge.refunded",
         data: {
-          order: { order_id: qr.payment.cfOrderId },
-          refund: { cf_refund_id: "CF_REF_99", refund_id: refundRecord!.id, refund_status: "SUCCESS", refund_amount: 1000 },
+          object: {
+            id: "ch_1",
+            object: "charge",
+            payment_intent: "pi_test_2",
+            refunds: { data: [{ id: "re_test_99", status: "succeeded", amount: 100000 }] },
+          },
         },
       });
-      const ts3 = "1735000003";
-      const refWh = await processCashfreeWebhook(db, TEST_ENV, {
+      const ts3 = 1735000003;
+      const refWh = await processStripeWebhook(db, TEST_ENV, {
         rawBody: refBody,
-        signatureHeader: await signWebhook(ts3, refBody, TEST_ENV.CASHFREE_WEBHOOK_SECRET),
-        timestampHeader: ts3,
+        signatureHeader: await signStripeWebhook(ts3, refBody, TEST_ENV.STRIPE_WEBHOOK_SECRET),
+        nowSeconds: ts3 + 5,
       });
       expect(refWh.refundedOrder?.status).toBe("refunded");
       expect((await db.select().from(orders).where(eq(orders.id, ordPaid.id)).get())?.paymentStatus).toBe("refunded");
       expect((await db.select().from(payments).where(eq(payments.id, qr.payment.id)).get())?.status).toBe("paid");
+
+      // Storage failure does not discard a valid Stripe Checkout Session / paymentUrl
+      const { order: ordNoImg } = await createOrderFromCart(db, "ws1", {
+        customerPhone: "919876500003",
+        items: [{ sku: "PLS-0345", quantity: 1 }],
+        customerName: "Karthik",
+        deliveryAddress: "RS Puram, Coimbatore",
+        state: "Tamil Nadu",
+        pincode: "641002",
+      });
+      const fallbackQr = await createPaymentQrForOrder(db, TEST_ENV, "ws1", {
+        orderIdOrNumber: ordNoImg.id,
+        storage: {
+          put: async () => {
+            throw new Error("Simulated storage outage");
+          },
+        },
+        fetchFn: mockFetch,
+      });
+      expect(fallbackQr.payment.qrImageKey).toBeNull();
+      expect(fallbackQr.payment.paymentUrl).toBe("https://checkout.stripe.com/c/pay/cs_test_3");
+      expect((await db.select().from(orders).where(eq(orders.id, ordNoImg.id)).get())?.status).toBe("payment_pending");
     } finally {
       raw.close();
     }

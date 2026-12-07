@@ -79,6 +79,8 @@ export interface ResolvedCommerceSettings {
   autoCancelAllowedStages: string[];
   shoppingMode: "hybrid" | "conversational" | "catalogue";
   upiEnabled: boolean;
+  paymentGateway: "stripe" | "cashfree";
+  stripeEnv: "test" | "live";
   cashfreeEnv: "sandbox" | "production";
   defaultWaSessionId: string | null;
 }
@@ -113,6 +115,8 @@ export async function getCommerceSettings(db: Db, workspaceId: string): Promise<
       : ["pending_confirmation", "awaiting_payment", "payment_pending", "paid", "processing"],
     shoppingMode: row?.shoppingMode ?? "hybrid",
     upiEnabled: row?.upiEnabled ?? true,
+    paymentGateway: row?.paymentGateway ?? "stripe",
+    stripeEnv: row?.stripeEnv ?? "test",
     cashfreeEnv: row?.cashfreeEnv ?? "sandbox",
     defaultWaSessionId: row?.defaultWaSessionId ?? null,
   };

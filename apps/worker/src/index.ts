@@ -7,10 +7,11 @@ import {
 import type {BroadcastQueueMessage} from "./broadcast";
 import { storeLibraryMedia } from "./media";
 import { indexMessagesForSearch, semanticSearch } from "./search";
-import { handleCashfreeWebhookRequest, handleCommerceRoute } from "./commerce/router";
+import { handleStripeWebhookRequest, handleCommerceRoute } from "./commerce/router";
 import { pruneWebhookDeliveries } from "./automation";
 import { handleAgentMessage } from "./ai-agent/agent";
-import { loadAgentConfig, invalidateConfigCache } from "./ai-agent/config";
+import { loadAgentConfig, invalidateConfigCache, toPublicAgentConfig } from "./ai-agent/config";
+import { testProviderConnection } from "./ai-agent/providers";
 import { ingestDocument } from "./ai-agent/rag";
 import { listWorkspaceWebhookTools } from "./ai-agent/tools";
 import { resolveCaller, assertCallerWorkspace, unauthorized, forbidden, assertSafeOutboundUrlWithDns, MAX_MEDIA_UPLOAD_BYTES, MAX_SEND_MEDIA_BYTES  } from "./security";
@@ -23,7 +24,7 @@ import {
   AgentToolBodySchema,
 } from "./validation";
 import { scopedLogger } from "./logger";
-import { createB2Storage } from "./lib/b2-storage";
+import { createMediaStorage } from "./lib/media-storage";
 import { captureError } from "./error-tracking";
 import { publicMessage, publicStatus } from "./errors";
 import { readJson } from "./json";
@@ -106,11 +107,15 @@ export interface Env {
    * or via `wrangler secret put CORS_ORIGIN` for tighter security.
    */
   CORS_ORIGIN?: string;
-  /** Optional Cashfree payment gateway secrets for UPI QR & webhook verification. */
-  CASHFREE_CLIENT_ID?: string;
-  CASHFREE_CLIENT_SECRET?: string;
-  CASHFREE_WEBHOOK_SECRET?: string;
-  CASHFREE_ENV?: string;
+  /** Optional Stripe payment gateway secrets for Dynamic QR Checkout & webhook verification. */
+  STRIPE_SECRET_KEY?: string;
+  STRIPE_WEBHOOK_SECRET?: string;
+  STRIPE_SUCCESS_URL?: string;
+  STRIPE_CANCEL_URL?: string;
+  /** Optional external AI provider API keys (fallback when workspace key isn't set in D1). */
+  GEMINI_API_KEY?: string;
+  OPENAI_API_KEY?: string;
+  OPENROUTER_API_KEY?: string;
 }
 
 let warnedInsecureCors = false;
@@ -165,12 +170,16 @@ function withCors(response: Response, env: Env, requestOrigin: string | null): R
 function configValuesFromBody(body: any): Partial<typeof agentConfigs.$inferInsert> {
   const v: Partial<typeof agentConfigs.$inferInsert> = {};
   if (body.enabled !== undefined) v.enabled = !!body.enabled;
+  if (body.provider !== undefined) v.provider = body.provider;
+  if (body.apiBaseUrl !== undefined) v.apiBaseUrl = body.apiBaseUrl?.trim() || null;
+  if (body.clearApiKey === true) v.apiKey = null;
+  else if (typeof body.apiKey === "string" && body.apiKey.trim()) v.apiKey = body.apiKey.trim();
   if (body.businessName !== undefined) v.businessName = body.businessName ?? null;
   if (body.scopeDescription !== undefined) v.scopeDescription = body.scopeDescription ?? null;
   if (body.systemPrompt !== undefined) v.systemPrompt = body.systemPrompt ?? null;
-  if (body.classifierModel !== undefined) v.classifierModel = body.classifierModel ?? null;
-  if (body.generatorModel !== undefined) v.generatorModel = body.generatorModel ?? null;
-  if (body.embeddingModel !== undefined) v.embeddingModel = body.embeddingModel ?? null;
+  if (body.classifierModel !== undefined) v.classifierModel = body.classifierModel?.trim() || null;
+  if (body.generatorModel !== undefined) v.generatorModel = body.generatorModel?.trim() || null;
+  if (body.embeddingModel !== undefined) v.embeddingModel = body.embeddingModel?.trim() || null;
   if (body.maxContextChunks !== undefined) v.maxContextChunks = Math.min(10, Math.max(1, Number(body.maxContextChunks)));
   if (body.similarityThreshold !== undefined)
     v.similarityThreshold = Math.min(1, Math.max(0, Number(body.similarityThreshold)));
@@ -187,9 +196,9 @@ async function route(request: Request, env: Env): Promise<Response> {
     return Response.json({ cloudflare: true, baileys: true });
   }
 
-  // ── Cashfree signed webhook ingress (verified by HMAC-SHA256 signature) ──
-  if (request.method === "POST" && url.pathname === "/webhooks/cashfree") {
-    return handleCashfreeWebhookRequest(request, env);
+  // ── Stripe signed webhook ingress (verified by Stripe-Signature HMAC-SHA256) ──
+  if (request.method === "POST" && url.pathname === "/webhooks/stripe") {
+    return handleStripeWebhookRequest(request, env);
   }
 
   // ── GET /session/:id/ws ── browser WebSocket upgrade ──
@@ -331,13 +340,13 @@ async function route(request: Request, env: Env): Promise<Response> {
   }
 
   // ── GET /media/:key (key may contain slashes) ──
-  // Streams a stored WhatsApp media object straight out of Backblaze B2.
+  // Streams a stored WhatsApp media object from D1 media_blobs or Backblaze B2.
   // Access is scoped to objects owned by the caller's workspace.
   if (request.method === "GET" && url.pathname.startsWith("/media/")) {
     const key = decodeURIComponent(url.pathname.slice("/media/".length));
     if (!key) return new Response("Not found", { status: 404 });
     if (!isWorkspaceMediaKey(key, caller.workspaceId)) return forbidden();
-    const object = await createB2Storage(env).get(key);
+    const object = await createMediaStorage(env).get(key);
     if (!object) return new Response("Not found", { status: 404 });
     const headers = new Headers();
     if (object.httpMetadata.contentType) {
@@ -357,7 +366,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     const key = decodeURIComponent(url.pathname.slice("/media/".length));
     if (!key) return Response.json({ ok: false, error: "Missing key" }, { status: 400 });
     if (!isWorkspaceMediaKey(key, caller.workspaceId)) return forbidden();
-    await createB2Storage(env).delete(key);
+    await createMediaStorage(env).delete(key);
     return Response.json({ ok: true });
   }
 
@@ -575,7 +584,7 @@ async function route(request: Request, env: Env): Promise<Response> {
       const scopeError = assertCallerWorkspace(caller, workspaceId);
       if (scopeError) return scopeError;
       const config = await loadAgentConfig(env, workspaceId);
-      return Response.json({ ok: true, config });
+      return Response.json({ ok: true, config: toPublicAgentConfig(config) });
     }
     if (request.method === "PUT" || request.method === "POST") {
       try {
@@ -586,6 +595,12 @@ async function route(request: Request, env: Env): Promise<Response> {
         const { workspaceId, ...fields } = parsed.data;
         const scopeError = assertCallerWorkspace(caller, workspaceId);
         if (scopeError) return scopeError;
+        if (typeof fields.apiBaseUrl === "string" && fields.apiBaseUrl.trim()) {
+          const urlCheck = await assertSafeOutboundUrlWithDns(fields.apiBaseUrl.trim());
+          if (!urlCheck.ok) {
+            return Response.json({ ok: false, error: urlCheck.error }, { status: urlCheck.retryable ? 503 : 400 });
+          }
+        }
         const values = configValuesFromBody(fields);
         if (Object.keys(values).length === 0) {
           return Response.json({ ok: false, error: "No config fields provided" }, { status: 400 });
@@ -604,6 +619,41 @@ async function route(request: Request, env: Env): Promise<Response> {
           { status: publicStatus(err, 500) }
         );
       }
+    }
+  }
+
+  if (request.method === "POST" && url.pathname === "/agent/test-provider") {
+    try {
+      const body = (await request.json().catch(() => ({}))) as {
+        workspaceId?: string;
+        provider?: "cloudflare" | "gemini" | "openai" | "openrouter" | "custom_openai";
+        apiBaseUrl?: string | null;
+        apiKey?: string | null;
+        generatorModel?: string | null;
+        classifierModel?: string | null;
+      };
+      if (!body.workspaceId) return Response.json({ ok: false, error: "Missing 'workspaceId'" }, { status: 400 });
+      const scopeError = assertCallerWorkspace(caller, body.workspaceId);
+      if (scopeError) return scopeError;
+      const saved = await loadAgentConfig(env, body.workspaceId);
+      const effectiveConfig = {
+        ...saved,
+        provider: body.provider ?? saved.provider,
+        apiBaseUrl: body.apiBaseUrl !== undefined ? body.apiBaseUrl?.trim() || undefined : saved.apiBaseUrl,
+        apiKey: typeof body.apiKey === "string" && body.apiKey.trim() ? body.apiKey.trim() : saved.apiKey,
+        models: {
+          ...saved.models,
+          generator: body.generatorModel?.trim() || saved.models.generator,
+          classifier: body.classifierModel?.trim() || saved.models.classifier,
+        },
+      };
+      const result = await testProviderConnection(env, effectiveConfig);
+      return Response.json({ ok: result.ok, provider: result.provider, model: result.model, reply: result.reply });
+    } catch (err: any) {
+      return Response.json(
+        { ok: false, error: publicMessage(err, "Provider connection check failed.") },
+        { status: 400 }
+      );
     }
   }
 

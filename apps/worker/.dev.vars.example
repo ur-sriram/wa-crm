@@ -3,11 +3,15 @@
 
 ENGINE_INTERNAL_SECRET=
 WS_TOKEN_SECRET=
-# Backblaze B2 S3-compatible media storage credentials
+# Optional Backblaze B2 S3-compatible media storage credentials (D1 media_blobs is used automatically when omitted)
 B2_KEY_ID=
 B2_APPLICATION_KEY=
-# Optional Cashfree Payment Gateway credentials for UPI QR & webhook verification
-CASHFREE_CLIENT_ID=
-CASHFREE_CLIENT_SECRET=
-CASHFREE_WEBHOOK_SECRET=
-CASHFREE_ENV=sandbox
+# Stripe Payment Gateway secrets for Dynamic QR Checkout & webhook verification
+STRIPE_SECRET_KEY=
+STRIPE_WEBHOOK_SECRET=
+STRIPE_SUCCESS_URL=
+STRIPE_CANCEL_URL=
+# Optional external AI provider keys (can also be set per workspace in Settings -> AI Provider)
+GEMINI_API_KEY=
+OPENAI_API_KEY=
+OPENROUTER_API_KEY=

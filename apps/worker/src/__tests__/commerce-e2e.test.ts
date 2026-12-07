@@ -14,7 +14,7 @@ import { handleAgentMessage } from "../ai-agent/agent";
 import { buildDefaultRegistry } from "../ai-agent/tools";
 import type { AgentConfig, AgentContext, AgentEnv } from "../ai-agent/types";
 import { updateOrderStatusAndTracking } from "../commerce/order-service";
-import { processCashfreeWebhook } from "../commerce/payment-service";
+import { processStripeWebhook } from "../commerce/payment-service";
 
 const describeIf = nodeSqlite ? describe : describe.skip;
 
@@ -62,7 +62,7 @@ function createD1Shim(raw: NonNullable<typeof nodeSqlite>["DatabaseSync"]["proto
   } as unknown as D1Database;
 }
 
-async function signWebhook(ts: string, rawBody: string, secret: string): Promise<string> {
+async function signStripeWebhook(ts: number, rawBody: string, secret: string): Promise<string> {
   const enc = new TextEncoder();
   const key = await crypto.subtle.importKey(
     "raw",
@@ -71,14 +71,13 @@ async function signWebhook(ts: string, rawBody: string, secret: string): Promise
     false,
     ["sign"],
   );
-  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(`${ts}${rawBody}`));
-  let bin = "";
-  for (const b of new Uint8Array(sig)) bin += String.fromCharCode(b);
-  return btoa(bin);
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(`${ts}.${rawBody}`));
+  const hex = [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return `t=${ts},v1=${hex}`;
 }
 
 describeIf("End-to-End Retail Workflows 1–10 (PLS Super Bazar)", () => {
-  it("executes conversational & catalogue shopping, CRM reuse, idempotent ordering, Cashfree UPI QR + webhooks, tracking, refunds, KB, and tenant isolation", async () => {
+  it("executes conversational & catalogue shopping, CRM reuse, idempotent ordering, Stripe Dynamic QR + webhooks, tracking, refunds, KB, and tenant isolation", async () => {
     const { db, raw } = makeCommerceTestDb();
     const originalFetch = globalThis.fetch;
     try {
@@ -194,27 +193,46 @@ describeIf("End-to-End Retail Workflows 1–10 (PLS Super Bazar)", () => {
         pincode: "641018",
       });
 
-      // Mock Cashfree HTTP responses cleanly for workflows 5, 6, 8
+      // Mock Stripe HTTP responses cleanly for workflows 5, 6, 8
       let verifyCount = 0;
+      let sessCount = 0;
       globalThis.fetch = (async (input: RequestInfo | URL) => {
         const url = typeof input === "string" ? input : input.toString();
-        if (url.endsWith("/orders")) {
-          return new Response(JSON.stringify({ payment_session_id: "sess_e2e_1", order_status: "ACTIVE" }));
-        }
-        if (url.endsWith("/orders/sessions")) {
+        if (url.endsWith("/v1/checkout/sessions")) {
+          sessCount++;
           return new Response(
-            JSON.stringify({ cf_payment_id: "cfp_1", data: { payload: { qrcode: "upi://pay?pa=pls@cashfree&am=1050.00" } } }),
+            JSON.stringify({
+              id: `cs_e2e_${sessCount}`,
+              url: `https://checkout.stripe.com/c/pay/cs_e2e_${sessCount}`,
+              payment_status: "unpaid",
+              status: "open",
+            }),
           );
         }
-        if (url.endsWith("/payments")) {
+        if (url.includes("/v1/checkout/sessions/cs_e2e_")) {
           verifyCount++;
           if (verifyCount === 1) {
-            return new Response(JSON.stringify([{ cf_payment_id: "cfp_fail", payment_status: "FAILED", payment_amount: 510, payment_message: "UPI PIN failed" }]));
+            return new Response(
+              JSON.stringify({
+                id: "cs_e2e_2",
+                payment_status: "unpaid",
+                status: "open",
+              }),
+            );
           }
-          return new Response(JSON.stringify([{ cf_payment_id: "cfp_ok", payment_status: "SUCCESS", payment_amount: 510, bank_reference: "UTR4455" }]));
+          return new Response(
+            JSON.stringify({
+              id: "cs_e2e_2",
+              payment_status: "paid",
+              status: "complete",
+              payment_intent: { id: "pi_e2e_ok" },
+              amount_total: 51000,
+              currency: "inr",
+            }),
+          );
         }
-        if (url.endsWith("/refunds")) {
-          return new Response(JSON.stringify({ cf_refund_id: "REF_E2E_1", refund_id: "R1", order_id: "CF_O1", refund_amount: 510, refund_status: "PENDING" }));
+        if (url.endsWith("/v1/refunds")) {
+          return new Response(JSON.stringify({ id: "re_e2e_1", status: "pending", amount: 51000, currency: "inr" }));
         }
         return new Response("{}", { status: 200 });
       });
@@ -223,6 +241,7 @@ describeIf("End-to-End Retail Workflows 1–10 (PLS Super Bazar)", () => {
       const config: AgentConfig = {
         workspaceId: "ws1",
         enabled: true,
+        provider: "cloudflare",
         businessName: "PLS Super Bazar",
         scopeDescription: "Home essentials & kitchenware",
         replyInGroups: false,
@@ -238,10 +257,8 @@ describeIf("End-to-End Retail Workflows 1–10 (PLS Super Bazar)", () => {
 
       const env = {
         DB: createD1Shim(raw),
-        CASHFREE_CLIENT_ID: "cf_id",
-        CASHFREE_CLIENT_SECRET: "cf_sec",
-        CASHFREE_WEBHOOK_SECRET: "cf_wh_sec",
-        CASHFREE_ENV: "sandbox",
+        STRIPE_SECRET_KEY: "sk_test_e2e_123",
+        STRIPE_WEBHOOK_SECRET: "whsec_e2e_sec",
         REPLY_CACHE: {
           get: async (k: string) => kvStore.get(k) ?? null,
           put: async (k: string, v: string) => {
@@ -266,27 +283,80 @@ describeIf("End-to-End Retail Workflows 1–10 (PLS Super Bazar)", () => {
             const lastMsg = msgs[msgs.length - 1];
             const firstUser = msgs.find((m) => m.role === "user")?.content ?? "";
 
-            // Scripted multi-turn LLM calls for Workflow 1 ("hot box and bottle")
+            // Scripted multi-turn Gemma 4 OpenAI format LLM calls
             if (lastMsg.role === "user" && firstUser.includes("Do you have hot boxes")) {
               return {
-                tool_calls: [{ name: "search_products", arguments: { query: "hot box" } }],
+                choices: [
+                  {
+                    message: {
+                      role: "assistant",
+                      content: "",
+                      tool_calls: [
+                        {
+                          id: "call_hb",
+                          type: "function",
+                          function: { name: "search_products", arguments: '{"query":"hot box"}' },
+                        },
+                      ],
+                    },
+                  },
+                ],
               };
             }
             if (lastMsg.role === "tool" && firstUser.includes("Do you have hot boxes")) {
               return {
-                response:
-                  "Yes! We have Hot Box 1000ml Classic (PLS-0214, ₹450) and Hot Box 2000ml Family Pack (PLS-0215, ₹750).",
+                choices: [
+                  {
+                    message: {
+                      role: "assistant",
+                      content:
+                        "Yes! We have Hot Box 1000ml Classic (PLS-0214, ₹450) and Hot Box 2000ml Family Pack (PLS-0215, ₹750).",
+                    },
+                  },
+                ],
               };
             }
             if (lastMsg.role === "user" && firstUser.includes("Send catalogue")) {
               return {
-                tool_calls: [{ name: "get_catalogue", arguments: { attachCatalogueFile: "true" } }],
+                choices: [
+                  {
+                    message: {
+                      role: "assistant",
+                      content: "",
+                      tool_calls: [
+                        {
+                          id: "call_cat",
+                          type: "function",
+                          function: { name: "get_catalogue", arguments: '{"attachCatalogueFile":"true"}' },
+                        },
+                      ],
+                    },
+                  },
+                ],
               };
             }
             if (lastMsg.role === "tool" && firstUser.includes("Send catalogue")) {
-              return { response: "Welcome to PLS Super Bazar! Here is our product catalogue." };
+              return {
+                choices: [
+                  {
+                    message: {
+                      role: "assistant",
+                      content: "Welcome to PLS Super Bazar! Here is our product catalogue.",
+                    },
+                  },
+                ],
+              };
             }
-            return { response: "Welcome to PLS Super Bazar! How can I help you today?" };
+            return {
+              choices: [
+                {
+                  message: {
+                    role: "assistant",
+                    content: "Welcome to PLS Super Bazar! How can I help you today?",
+                  },
+                },
+              ],
+            };
           },
         } as unknown as Ai,
       } as unknown as AgentEnv;
@@ -374,7 +444,7 @@ describeIf("End-to-End Retail Workflows 1–10 (PLS Super Bazar)", () => {
       expect(ord1Dup.duplicate).toBe(true);
       expect(ord1Dup.orderNumber).toBe(ord1.orderNumber);
 
-      // Workflow 5: Cashfree UPI QR + webhook verification
+      // Workflow 5: Stripe Dynamic QR + webhook verification
       const qr = JSON.parse(
         await registry.run(
           "create_payment_qr",
@@ -383,18 +453,28 @@ describeIf("End-to-End Retail Workflows 1–10 (PLS Super Bazar)", () => {
         ),
       );
       expect(qr.ok).toBe(true);
+      expect(qr.provider).toBe("stripe");
+      expect(qr.qrImageAttached).toBe(true);
       const whPayload = JSON.stringify({
-        type: "PAYMENT_SUCCESS_WEBHOOK",
+        id: "evt_e2e_paid_1",
+        type: "checkout.session.completed",
+        created: 1735001234,
         data: {
-          order: { order_id: qr.cfOrderId, order_amount: 1050, order_currency: "INR" },
-          payment: { cf_payment_id: "cfp_wh_1", payment_status: "SUCCESS", payment_amount: 1050, payment_currency: "INR", bank_reference: "UTR8899" },
+          object: {
+            id: qr.cfOrderId,
+            object: "checkout.session",
+            payment_status: "paid",
+            payment_intent: "pi_e2e_wh_1",
+            amount_total: 105000,
+            currency: "inr",
+          },
         },
       });
-      const ts = "1735001234";
-      const whRes = await processCashfreeWebhook(db, env, {
+      const ts = 1735001234;
+      const whRes = await processStripeWebhook(db, env, {
         rawBody: whPayload,
-        signatureHeader: await signWebhook(ts, whPayload, "cf_wh_sec"),
-        timestampHeader: ts,
+        signatureHeader: await signStripeWebhook(ts, whPayload, "whsec_e2e_sec"),
+        nowSeconds: ts + 5,
       });
       expect(whRes.verified).toBe(true);
       expect(whRes.paidOrder?.paymentStatus).toBe("paid");
@@ -437,7 +517,7 @@ describeIf("End-to-End Retail Workflows 1–10 (PLS Super Bazar)", () => {
         await registry.run("verify_payment", { orderNumberOrId: ord2.orderNumber }, existingCtx),
       );
       expect(failVerify.verifiedPaid).toBe(false);
-      expect(failVerify.paymentStatus).toBe("failed");
+      expect(failVerify.paymentStatus).toBe("pending");
 
       const okVerify = JSON.parse(
         await registry.run("verify_payment", { orderNumberOrId: ord2.orderNumber }, existingCtx),

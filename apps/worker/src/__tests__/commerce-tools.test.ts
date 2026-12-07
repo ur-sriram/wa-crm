@@ -17,6 +17,7 @@ function makeMockConfig(workspaceId = "ws1"): AgentConfig {
   return {
     workspaceId,
     enabled: true,
+    provider: "cloudflare",
     businessName: "PLS Super Bazar",
     scopeDescription: "Home essentials, kitchenware, and daily supermarket products",
     systemPrompt: undefined,
