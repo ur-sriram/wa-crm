@@ -113,6 +113,14 @@ export interface TicketUpdateEvent {
   workspaceId: string
 }
 
+export interface AgentConfigEvent {
+  type: "agent-config"
+  sessionId?: string
+  workspaceId: string
+  enabled: boolean
+  enabledAt: number | null
+}
+
 export interface OtherEvent {
   type: "presence.update" | "call"
   sessionId: string
@@ -130,6 +138,7 @@ export type RealtimeEvent =
   | MessageMutationEvent
   | CommerceUpdateEvent
   | TicketUpdateEvent
+  | AgentConfigEvent
   | OtherEvent
 
 export type RealtimeListener = (event: RealtimeEvent) => void

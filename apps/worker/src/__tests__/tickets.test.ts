@@ -18,6 +18,7 @@ const spies = vi.hoisted(() => ({
   isContactBlocked: vi.fn(async () => false),
   indexMessageForSearch: vi.fn(async () => {}),
   maybeAiAutoReplyWithMedia: vi.fn(async () => ({ text: "AI reply" })),
+  loadAgentConfig: vi.fn(async () => ({ enabled: true, enabledAt: null })),
   simulateReadBeforeReply: vi.fn(async () => {}),
   simulateTyping: vi.fn(async () => {}),
   runProviderCompletion: vi.fn(async () => ({ text: "", toolCalls: [] })),
@@ -37,6 +38,7 @@ vi.mock("../media", () => ({ downloadAndStoreMedia: vi.fn(async () => null) }));
 vi.mock("../lib/media-storage", () => ({ createMediaStorage: vi.fn(() => ({})) }));
 vi.mock("../search", () => ({ indexMessageForSearch: spies.indexMessageForSearch }));
 vi.mock("../ai-autoreply", () => ({ maybeAiAutoReplyWithMedia: spies.maybeAiAutoReplyWithMedia }));
+vi.mock("../ai-agent/config", () => ({ loadAgentConfig: spies.loadAgentConfig }));
 vi.mock("../session/outbound-guard", () => ({
   simulateReadBeforeReply: spies.simulateReadBeforeReply, simulateTyping: spies.simulateTyping,
 }));

@@ -31,6 +31,8 @@ import type {MessageStatus} from "../db/sync";
 import { storeOutgoingMedia, mediaTypeFromMime } from "../media";
 import { processLiveMessage, syncMessagesFromHistory } from "./message-events";
 import { syncContactUpsert, syncContactsFromHistory, syncGroupsFromHistory, syncDirectChatsFromHistory } from "./contact-events";
+import { invalidateConfigCache } from "../ai-agent/config";
+import { ensureWorkspaceConnectionEnabledOnOpen } from "../workspace-connection";
 import { TtlCache } from "../ttl-cache";
 import {
   AutoReplyLimiter,
@@ -727,6 +729,13 @@ export class WhatsAppSession implements DurableObject {
       return Response.json({ ok: true });
     }
 
+    if (request.method === "POST" && url.pathname === "/internal/invalidate-config") {
+      const body = (await request.json().catch(() => ({}))) as { workspaceId?: string };
+      const wsId = body.workspaceId ?? (await this.resolveWorkspaceId());
+      if (wsId) await invalidateConfigCache(this.env, wsId);
+      return Response.json({ ok: true });
+    }
+
     // ── GET / ──
     if (request.method === "GET" && url.pathname === "/") {
       await this.ensureInit();
@@ -909,7 +918,15 @@ export class WhatsAppSession implements DurableObject {
         // members in later, on demand).
         syncHistory?: boolean;
         syncGroupMembers?: boolean;
+        onlyIfPaired?: boolean;
+        preserveSyncSettings?: boolean;
       };
+      if (body.onlyIfPaired) {
+        const authState = createSqliteAuthState(this.state.storage.sql);
+        if (!authState.creds.me) {
+          return Response.json({ ok: true, skipped: true, reason: "not_paired" });
+        }
+      }
       const isHealthy = this.socket && (this.connectionState === "connected" || this.connectionState === "qr");
       if (isHealthy && !body.force) {
         return Response.json({ ok: true, message: "Already running" });
@@ -925,8 +942,12 @@ export class WhatsAppSession implements DurableObject {
       this.intentionalDisconnect = false;
       this.connectionState = "idle";
       this.qr = null;
-      this.skipHistorySync = body.syncHistory === false;
-      this.skipGroupMemberSync = body.syncGroupMembers === false;
+      if (!body.preserveSyncSettings || body.syncHistory !== undefined) {
+        this.skipHistorySync = body.syncHistory === false;
+      }
+      if (!body.preserveSyncSettings || body.syncGroupMembers !== undefined) {
+        this.skipGroupMemberSync = body.syncGroupMembers === false;
+      }
       // "Sync history now" is a force reconnect with the same saved creds.
       // Baileys treats accountSyncCounter > 0 as "history already delivered"
       // and never waits for (or gets) another messaging-history.set — so the
@@ -957,6 +978,8 @@ export class WhatsAppSession implements DurableObject {
       this.state.storage.delete("qr");
       this.state.storage.put("skipHistorySync", this.skipHistorySync);
       this.state.storage.put("skipGroupMemberSync", this.skipGroupMemberSync);
+      const wsId = await this.resolveWorkspaceId().catch(() => null);
+      if (wsId) await invalidateConfigCache(this.env, wsId);
       // Use waitUntil so async errors don't kill the DO
       this.state.waitUntil(this.startSocket());
       return Response.json({ ok: true, message: "Connection started" });
@@ -1404,6 +1427,12 @@ export class WhatsAppSession implements DurableObject {
     // ── POST /disconnect ──
     if (request.method === "POST" && url.pathname === "/disconnect") {
       this.intentionalDisconnect = true;
+      await this.setWantOnline(false);
+      if (this.connectionState === "idle" && !this.socket) {
+        const wsId = await this.resolveWorkspaceId().catch(() => null);
+        if (wsId) await invalidateConfigCache(this.env, wsId);
+        return Response.json({ ok: true, skipped: true, reason: "idle" });
+      }
       if (this.socket) {
         await this.socket.end(undefined).catch(() => {});
         this.socket = null;
@@ -1412,11 +1441,13 @@ export class WhatsAppSession implements DurableObject {
       this.qr = null;
       this.persist();
       this.state.storage.delete("qr");
+      this.broadcast({ type: "session-status", sessionId: this.sessionIdName, status: "disconnected", user: null });
       this.state.waitUntil(
         (async () => {
           try {
             const wsId = await this.resolveWorkspaceId();
             if (wsId) {
+              await invalidateConfigCache(this.env, wsId);
               await markSessionStatus(this.db, this.sessionIdName, "disconnected");
             }
           } catch {}
@@ -2716,6 +2747,9 @@ export class WhatsAppSession implements DurableObject {
                   phoneNumber: this.socket?.user?.id.split(":")[0].split("@")[0],
                 });
                 this.log("info", "D1 status updated to connected");
+                await ensureWorkspaceConnectionEnabledOnOpen(this.env, wsId, this.sessionIdName).catch((err: any) => {
+                  this.log("warn", `Failed to auto-enable workspace connection: ${err?.message || err}`);
+                });
               } else {
                 this.log("warn", "No workspaceId — D1 status NOT updated");
               }

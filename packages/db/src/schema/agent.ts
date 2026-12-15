@@ -16,6 +16,10 @@ export const agentConfigs = sqliteTable("agent_configs", {
     .primaryKey()
     .references(() => workspaces.id, { onDelete: "cascade" }),
   enabled: integer("enabled", { mode: "boolean" }).notNull().default(false),
+  // Epoch ms when the WhatsApp/AI connection was last turned ON. Messages with
+  // timestampMs < enabledAt are synced silently without triggering AI or keyword
+  // auto-replies (prevents answering previous unread/offline backlog on turn-on).
+  enabledAt: integer("enabled_at"),
   // null -> falls back to the workspace (organization) name
   businessName: text("business_name"),
   // null -> the agent refuses anything it has no grounding for

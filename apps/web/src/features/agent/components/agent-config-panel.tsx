@@ -25,18 +25,50 @@ export function AgentConfigPanel({ workspaceId }: { workspaceId: string }) {
   })
 
   const config = configQuery.data
+  const enabled = config?.enabled ?? false
 
-  const [enabled, setEnabled] = useState(false)
   const [businessName, setBusinessName] = useState("")
   const [scopeDescription, setScopeDescription] = useState("")
   const [systemPrompt, setSystemPrompt] = useState("")
   const [replyInGroups, setReplyInGroups] = useState(false)
   const [formLoadedFor, setFormLoadedFor] = useState<string | undefined>()
 
+  const toggleConnectionMutation = useMutation({
+    mutationFn: (nextEnabled: boolean) =>
+      updateAgentConfig({ data: { workspaceId, enabled: nextEnabled } }),
+    onMutate: async (nextEnabled) => {
+      await queryClient.cancelQueries({ queryKey: ["agent-config", workspaceId] })
+      const previous = queryClient.getQueryData(["agent-config", workspaceId])
+      queryClient.setQueryData(["agent-config", workspaceId], (old: any) =>
+        old ? { ...old, enabled: nextEnabled } : old
+      )
+      return { previous }
+    },
+    onSuccess: (res: any, nextEnabled) => {
+      if (res?.config) {
+        queryClient.setQueryData(["agent-config", workspaceId], res.config)
+      }
+      queryClient.invalidateQueries({ queryKey: ["agent-config", workspaceId] })
+      queryClient.invalidateQueries({ queryKey: ["sessions", workspaceId] })
+      toast.success(
+        nextEnabled
+          ? "WhatsApp & AI connected — only future messages will be answered."
+          : "WhatsApp & AI disconnected — sockets closed and replies paused."
+      )
+    },
+    onError: (err, _nextEnabled, context) => {
+      if (context?.previous) {
+        queryClient.setQueryData(["agent-config", workspaceId], context.previous)
+      }
+      toast.error(
+        err instanceof Error ? err.message : "Couldn't update WhatsApp & AI connection."
+      )
+    },
+  })
+
   const saveMutation = useMutation({
     mutationFn: (data: {
       workspaceId: string
-      enabled: boolean
       businessName: string
       scopeDescription: string
       systemPrompt: string
@@ -74,7 +106,6 @@ export function AgentConfigPanel({ workspaceId }: { workspaceId: string }) {
   /* eslint-disable @typescript-eslint/no-unnecessary-condition */
   if (formLoadedFor !== workspaceId && config) {
     setFormLoadedFor(workspaceId)
-    setEnabled(config.enabled)
     setBusinessName(config.businessName)
     setScopeDescription(config.scopeDescription)
     setSystemPrompt(config.systemPrompt ?? "")
@@ -84,8 +115,7 @@ export function AgentConfigPanel({ workspaceId }: { workspaceId: string }) {
   const dirty =
     !formLoadedFor || !config
       ? false
-      : enabled !== config.enabled ||
-        businessName !== config.businessName ||
+      : businessName !== config.businessName ||
         scopeDescription !== config.scopeDescription ||
         systemPrompt !== (config.systemPrompt ?? "") ||
         replyInGroups !== config.replyInGroups
@@ -112,11 +142,12 @@ export function AgentConfigPanel({ workspaceId }: { workspaceId: string }) {
           <div className="flex flex-col items-end gap-1">
             <Switch
               checked={enabled}
-              onCheckedChange={setEnabled}
-              aria-label="Enable AI agent"
+              disabled={toggleConnectionMutation.isPending}
+              onCheckedChange={(checked) => toggleConnectionMutation.mutate(checked)}
+              aria-label="Enable AI agent and WhatsApp connection"
             />
             <span className="text-xs text-muted-foreground">
-              {enabled ? "Active" : "Standing by"}
+              {enabled ? "Connected" : "Cut off"}
             </span>
           </div>
         </div>
@@ -195,7 +226,6 @@ export function AgentConfigPanel({ workspaceId }: { workspaceId: string }) {
               onClick={() =>
                 saveMutation.mutate({
                   workspaceId,
-                  enabled,
                   businessName: businessName.trim(),
                   scopeDescription: scopeDescription.trim(),
                   systemPrompt: systemPrompt.trim(),

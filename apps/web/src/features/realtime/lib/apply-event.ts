@@ -234,6 +234,15 @@ export function applyRealtimeEvent(
       queryClient.invalidateQueries({ queryKey: ["customers", workspaceId] })
       queryClient.invalidateQueries({ queryKey: ["dashboard-overview", workspaceId] })
       break
+    case "agent-config": {
+      const ws = eventWorkspaceId(event.workspaceId, workspaceId)
+      queryClient.setQueryData(["agent-config", ws], (old: any) =>
+        old ? { ...old, enabled: event.enabled, enabledAt: event.enabledAt } : old
+      )
+      queryClient.invalidateQueries({ queryKey: ["agent-config", ws] })
+      queryClient.invalidateQueries({ queryKey: ["sessions", ws] })
+      break
+    }
     case "socket-open":
       // Reconnect after a drop: one catch-up read for whatever arrived
       // while we were offline (the first open of a session skips this

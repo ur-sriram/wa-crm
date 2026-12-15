@@ -65,6 +65,8 @@ export interface AgentModels {
 export interface AgentConfig {
   workspaceId: string;
   enabled: boolean;
+  /** Epoch ms when the WhatsApp/AI connection was last turned ON. */
+  enabledAt?: number | null;
   provider?: AgentProvider;
   apiBaseUrl?: string;
   /** Internal server-only API key (never returned to browser clients). */

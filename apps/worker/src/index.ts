@@ -15,6 +15,7 @@ import {
 import { pruneWebhookDeliveries } from "./automation";
 import { handleAgentMessage } from "./ai-agent/agent";
 import { loadAgentConfig, invalidateConfigCache, toPublicAgentConfig } from "./ai-agent/config";
+import { floorSecondsMs, syncWorkspaceSessions } from "./workspace-connection";
 import { testProviderConnection } from "./ai-agent/providers";
 import { ingestDocument } from "./ai-agent/rag";
 import { listWorkspaceWebhookTools } from "./ai-agent/tools";
@@ -620,12 +621,38 @@ async function route(request: Request, env: Env): Promise<Response> {
           return Response.json({ ok: false, error: "No config fields provided" }, { status: 400 });
         }
         const db = createDb(env.DB);
+        const existing = await db
+          .select({ enabled: agentConfigs.enabled, enabledAt: agentConfigs.enabledAt })
+          .from(agentConfigs)
+          .where(eq(agentConfigs.workspaceId, workspaceId))
+          .get();
+
+        if (fields.enabled === true) {
+          values.enabledAt = existing?.enabled ? (existing.enabledAt ?? floorSecondsMs()) : floorSecondsMs();
+        } else if (fields.enabled === false) {
+          values.enabledAt = null;
+        }
+
         await db
           .insert(agentConfigs)
           .values({ workspaceId, ...values })
           .onConflictDoUpdate({ target: agentConfigs.workspaceId, set: { ...values, updatedAt: new Date() } });
         await invalidateConfigCache(env, workspaceId);
-        return Response.json({ ok: true });
+        const updatedConfig = await loadAgentConfig(env, workspaceId);
+
+        if (fields.enabled === false) {
+          await syncWorkspaceSessions(env, workspaceId, "disconnect", {
+            emitAgentConfig: { enabled: false, enabledAt: null },
+          });
+        } else if (fields.enabled === true) {
+          await syncWorkspaceSessions(env, workspaceId, "connect", {
+            emitAgentConfig: { enabled: true, enabledAt: updatedConfig.enabledAt ?? null },
+          });
+        } else {
+          await syncWorkspaceSessions(env, workspaceId, "invalidate-config");
+        }
+
+        return Response.json({ ok: true, config: toPublicAgentConfig(updatedConfig) });
       } catch (err: any) {
         captureError(err, { module: "agent-config" });
         return Response.json(

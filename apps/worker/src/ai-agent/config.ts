@@ -150,6 +150,7 @@ async function buildAgentConfig(env: AgentEnv, workspaceId: string): Promise<Age
     return {
       workspaceId,
       enabled: row?.enabled ?? false,
+      enabledAt: row?.enabledAt ?? null,
       provider,
       apiBaseUrl: row?.apiBaseUrl ?? undefined,
       apiKey: row?.apiKey ?? undefined,
@@ -177,6 +178,7 @@ function defaults(workspaceId: string): AgentConfig {
   return {
     workspaceId,
     enabled: false,
+    enabledAt: null,
     provider: "cloudflare",
     hasApiKey: false,
     apiKeyMask: null,

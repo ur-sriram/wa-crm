@@ -54,6 +54,7 @@ export type AgentProvider = "cloudflare" | "gemini" | "openai" | "openrouter" | 
 export interface AgentConfig {
   workspaceId: string
   enabled: boolean
+  enabledAt?: number | null
   provider: AgentProvider
   apiBaseUrl?: string
   hasApiKey?: boolean

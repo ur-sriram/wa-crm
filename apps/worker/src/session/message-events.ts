@@ -12,6 +12,7 @@ import type {ParsedMessage} from "../db/sync";
 import { downloadAndStoreMedia } from "../media";
 import { findAutoReply, dispatchWebhookEvent } from "../automation";
 import { maybeAiAutoReplyWithMedia } from "../ai-autoreply";
+import { loadAgentConfig } from "../ai-agent/config";
 import { createMediaStorage } from "../lib/media-storage";
 import { indexMessageForSearch } from "../search";
 import { TtlCache } from "../ttl-cache";
@@ -251,11 +252,25 @@ export async function processLiveMessage(
   }
 
   // Auto-reply: keyword rules first (deterministic, cheap), then the AI
-  // agent as a fallback when no rule matched. Only for genuinely fresh
+  // agent as a fallback when no rule matched. Only when the workspace's
+  // WhatsApp/AI connection is ON, only for messages sent at/after enabledAt
+  // (ignoring previous unread/offline backlog), and only for genuinely fresh
   // messages -- see AUTO_REPLY_MAX_AGE_MS above.
   const isFresh = upsertType === "notify" || Date.now() - parsed.timestampMs < AUTO_REPLY_MAX_AGE_MS;
   if (!parsed.fromMe && ctx.socket && parsed.body && isFresh) {
     try {
+      const agentConfig = await loadAgentConfig(ctx.env, ctx.workspaceId);
+      if (!agentConfig.enabled) {
+        return;
+      }
+      if (agentConfig.enabledAt != null && parsed.timestampMs < agentConfig.enabledAt) {
+        ctx.log(
+          "info",
+          `Auto-reply skipped: message (${parsed.timestampMs}) predates connection enabledAt (${agentConfig.enabledAt})`
+        );
+        return;
+      }
+
       const isGroup = parsed.remoteJid.endsWith("@g.us");
       const senderJid = parsed.participant ?? parsed.remoteJid;
       let replyText = await findAutoReply(ctx.db, ctx.workspaceId, ctx.sessionIdName, {

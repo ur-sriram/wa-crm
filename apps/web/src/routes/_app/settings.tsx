@@ -11,6 +11,7 @@ import { toast } from "sonner"
 import { getWorkspaceSettings } from "@/features/settings/hooks/use-settings"
 import { CommerceSettingsPanel } from "@/features/settings/components/commerce-settings-panel"
 import { AiProviderSettingsPanel } from "@/features/settings/components/ai-provider-settings-panel"
+import { WhatsappConnectionCard } from "@/features/settings/components/whatsapp-connection-card"
 import { requireRoutePermission, ROUTE_PERMISSIONS } from "@/lib/rbac"
 import {
   getRoles,
@@ -192,6 +193,8 @@ function SettingsPage() {
         </TabsList>
 
         <TabsContent value="workspace" className="flex flex-col gap-4">
+          <WhatsappConnectionCard workspaceId={workspaceId} />
+
           <div>
             <h2 className="text-lg font-semibold">
               {workspaceQuery.data?.workspace?.name ?? "Workspace"}
@@ -300,6 +303,7 @@ function SettingsPage() {
         </TabsContent>
 
         <TabsContent value="ai" className="flex flex-col gap-4">
+          <WhatsappConnectionCard workspaceId={workspaceId} compact />
           <AiProviderSettingsPanel workspaceId={workspaceId} />
         </TabsContent>
       </Tabs>
