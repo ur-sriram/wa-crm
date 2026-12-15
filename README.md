@@ -1,9 +1,9 @@
-# WhatsApp CRM (Replyloom Fork)
+# WhatsApp CRM
 
 **Self-hosted, multi-tenant WhatsApp CRM, AI retail sales & support agent, Stripe checkout, and Delhivery shipping platform running entirely on Cloudflare Workers, Durable Objects, and D1.**
 
 - [Overview](#overview)
-- [What Changed in This Fork](#what-changed-in-this-fork)
+- [Core Platform Capabilities](#core-platform-capabilities)
 - [System Architecture](#system-architecture)
 - [Features in Depth](#features-in-depth)
 - [AI Agent, Guardrails & Rolling Memory](#ai-agent-guardrails--rolling-memory)
@@ -25,7 +25,7 @@
 
 ## Overview
 
-This repository is a heavily extended fork (`ur-sriram/wa-crm`) of **Replyloom**, an open-source WhatsApp CRM built natively for the Cloudflare edge. You link one or more WhatsApp numbers via QR code or pairing code (using a patched build of `@whiskeysockets/baileys` running inside per-number Cloudflare Durable Objects) and manage everything from a TanStack Start React 19 dashboard—no VPS, no external PostgreSQL/Redis cluster, and no per-seat SaaS fees.
+**WhatsApp CRM** is an end-to-end, self-hosted WhatsApp customer relationship, retail commerce, and AI automation platform engineered natively for the Cloudflare edge. Link one or more WhatsApp numbers via QR code or phone pairing code (using a Workers-patched build of `@whiskeysockets/baileys` running inside per-number Cloudflare Durable Objects) and operate everything from a unified TanStack Start React 19 dashboard—with no VPS, no external PostgreSQL/Redis cluster, and no per-seat SaaS fees.
 
 > [!CAUTION]
 > **Unofficial WhatsApp Client — Use at Your Own Risk.**
@@ -36,40 +36,38 @@ This repository is a heavily extended fork (`ur-sriram/wa-crm`) of **Replyloom**
 | **Frontend & BFF (`apps/web`)** | TanStack Start (SSR + Server Functions), React 19, TanStack Router, TanStack Query, Tailwind CSS v4, shadcn/ui (`packages/ui`), Better Auth |
 | **WhatsApp & AI Engine (`apps/worker`)** | Cloudflare Workers, `WhatsAppSession` Durable Objects (SQLite-backed), `Scheduler` Durable Object, Cloudflare Queues, Cron Triggers |
 | **Database (`packages/db`)** | Cloudflare D1 (SQLite) managed with Drizzle ORM (39 SQL migrations, keyset pagination, SQLite trigger-maintained `entity_counts`) |
-| **Media & Backup Storage** | Chunked D1 `media_blobs` out-of-the-box + optional Backblaze B2 S3-compatible storage (no Cloudflare R2 dependency) |
+| **Media & Backup Storage** | Chunked D1 `media_blobs` out-of-the-box + optional Backblaze B2 S3-compatible storage |
 | **AI & Vector Search** | Cloudflare Vectorize (`wa-messages`, `wa-docs`, 1024-dim `@cf/baai/bge-m3`), Workers AI (via AI Gateway) + Gemini, OpenAI, OpenRouter, or custom OpenAI-compatible gateways |
 | **Payments & Logistics** | Stripe Checkout + dynamic grayscale PNG UPI/Checkout QR codes + HMAC-SHA256 webhooks; Delhivery Express serviceability, manifest & tracking sync |
 | **Tooling** | Node.js `>=22.13`, `pnpm@11.28.6` workspaces, Turborepo, Vitest, ESLint, Prettier, TypeScript `5.7` |
 
 ---
 
-## What Changed in This Fork
+## Core Platform Capabilities
 
-Compared to the upstream Replyloom baseline, this fork introduces full-stack retail commerce, multi-provider AI, persistent conversation memory, support ticketing, strict RBAC, and operational simplifications:
-
-1. **Stripe Payments (Migrated from Cashfree):**
-   - Dynamic Stripe Checkout sessions (`apps/worker/src/commerce/stripe-client.ts`) paired with locally rendered grayscale PNG QR codes (`renderDynamicQrPngBytes`) stored in D1 `media_blobs` / Backblaze B2 and delivered directly in WhatsApp.
-   - Branded server-verified receipt pages on the Worker (`GET /pay/success`, `GET /pay/cancel`), idempotent `POST /webhooks/stripe` signature verification (`Stripe-Signature` HMAC-SHA256), manual verification fallback (`verify-payment`), and automated Stripe refunds (`cancelOrderAndMaybeRefund`).
+1. **Stripe Checkout & Dynamic QR Payments:**
+   - Generates dynamic Stripe Checkout sessions (`apps/worker/src/commerce/stripe-client.ts`) paired with server-rendered grayscale PNG QR codes (`renderDynamicQrPngBytes`) stored in D1 `media_blobs` / Backblaze B2 and delivered directly in WhatsApp.
+   - Includes branded server-verified receipt pages on the Worker (`GET /pay/success`, `GET /pay/cancel`), idempotent `POST /webhooks/stripe` signature verification (`Stripe-Signature` HMAC-SHA256), server-side verification fallback (`verify-payment`), and automated Stripe refunds (`cancelOrderAndMaybeRefund`).
 2. **Delhivery Express Shipping & Live Tracking:**
-   - Full integration in `apps/worker/src/commerce/delhivery-client.ts` and `shipment-service.ts` supporting `test` (`staging-express.delhivery.com` + deterministic `4491...` simulated waybill fallback) and `live` (`track.delhivery.com`) modes.
-   - Automated Indian 6-digit pincode serviceability checks (`/c/api/pin-codes/json/`), shipment manifest creation (`/api/cmu/create.json`), live scan & delivery status syncing (`/api/v1/packages/json/`), and WhatsApp tracking notifications.
+   - Built-in logistics integration (`apps/worker/src/commerce/delhivery-client.ts` and `shipment-service.ts`) supporting `test` (`staging-express.delhivery.com` + deterministic `4491...` simulated waybill fallback) and `live` (`track.delhivery.com`) modes.
+   - Supports Indian 6-digit pincode serviceability checks (`/c/api/pin-codes/json/`), shipment manifest creation (`/api/cmu/create.json`), live scan & delivery status syncing (`/api/v1/packages/json/`), and automated WhatsApp tracking notifications.
 3. **Zero-Config Media Storage (`media_blobs` + Backblaze B2):**
-   - Replaced Cloudflare R2 dependencies across media handling, profile avatars, commerce QR PNGs, catalogue PDFs, config sync, and nightly D1 backups.
-   - `createMediaStorage` (`apps/worker/src/lib/media-storage.ts`) writes/reads chunked 384 KB base64 records in D1 (`media_blobs`) automatically when Backblaze B2 keys are absent, and seamlessly supports Backblaze B2 (`apps/worker/src/lib/b2-storage.ts`) when configured.
+   - Works out-of-the-box without external object storage keys: `createMediaStorage` (`apps/worker/src/lib/media-storage.ts`) reads and writes chunked 384 KB base64 records in D1 (`media_blobs`) automatically for Media Gallery uploads, user avatars, catalogue PDFs, and commerce QR PNGs.
+   - Seamlessly integrates Backblaze B2 (`apps/worker/src/lib/b2-storage.ts`) when B2 credentials are configured, alongside client-side AES-256-GCM encrypted config and nightly D1 backups.
 4. **Multi-Provider AI Agent & Live Connection Tester:**
-   - Added `apps/worker/src/ai-agent/providers.ts` supporting **Cloudflare Workers AI** (via AI Gateway), **Google Gemini**, **OpenAI**, **OpenRouter**, and **Custom OpenAI-Compatible Gateways** (e.g., Groq, vLLM, AI Gateway Universal).
+   - Built-in multi-provider orchestration (`apps/worker/src/ai-agent/providers.ts`) supporting **Cloudflare Workers AI** (via AI Gateway), **Google Gemini**, **OpenAI**, **OpenRouter**, and **Custom OpenAI-Compatible Gateways** (e.g., Groq, vLLM, AI Gateway Universal).
    - Configured per workspace in `/settings?tab=ai` (`AiProviderSettingsPanel`) with server-only API key storage and live `POST /agent/test-provider` diagnostics.
 5. **D1-Backed 3-Layer Rolling Memory & Compaction:**
-   - Added `agent_memories` (`apps/worker/src/ai-agent/memory.ts`) storing customer preferences, bounded working history, compacted rolling summaries, and keyword/recency-recalled episodic facts—with a strict `LIVE_DATA_RE` sanitizer so stale prices/stock from past chats can never poison future replies.
-6. **Support Ticket Kanban & Escalation Engine (Replaced Deals Pipeline):**
-   - Replaced the legacy sales deals board on `/pipeline` with a 3-column Support Ticket Kanban (`issue`, `progress`, `completed`) backed by `agent_escalations` (`TKT-YYYYMMDD-XXXX` ticket numbers), drag-and-drop updates, manual ticket creation, and live pending count badges in the sidebar.
+   - Persistent `agent_memories` (`apps/worker/src/ai-agent/memory.ts`) storing customer preferences, bounded working history, compacted rolling summaries, and keyword/recency-recalled episodic facts—with a strict `LIVE_DATA_RE` sanitizer so historical prices or stock figures never leak into future turns.
+6. **Support Ticket Kanban & Escalation Engine:**
+   - 3-column drag-and-drop Support Ticket Kanban on `/pipeline` (`issue`, `progress`, `completed`) backed by `agent_escalations` (`TKT-YYYYMMDD-XXXX` ticket numbers), manual ticket raising, AI escalation capture, and live pending count badges in the sidebar.
    - While a conversation has an active ticket (`issue` or `progress`), AI auto-replies automatically pause so human agents own the thread without bot interference.
 7. **Granular RBAC & Direct Member Provisioning:**
-   - Added 15 fine-grained permissions (`packages/db/src/lib/permissions.ts`), 4 default presets (`Owner`, `Admin`, `Agent`, `Viewer`), custom role creation, TanStack Router `beforeLoad` route guards (`apps/web/src/lib/rbac.ts`), sidebar item filtering, server-function enforcement, and direct teammate account creation without requiring email delivery.
+   - 15 fine-grained permissions (`packages/db/src/lib/permissions.ts`), 4 default role presets (`Owner`, `Admin`, `Agent`, `Viewer`), custom role creation, TanStack Router `beforeLoad` route guards (`apps/web/src/lib/rbac.ts`), sidebar filtering, server-function enforcement, and direct teammate account creation.
 8. **Master Workspace WhatsApp & AI Connection Switch + Backlog Gate:**
-   - Added `WhatsappConnectionCard` and `apps/worker/src/workspace-connection.ts` (`agent_configs.enabled` + `enabled_at` migration `0038_chubby_ultimatum.sql`). Toggling the master switch disconnects/reconnects all paired workspace sessions, and `enabledAt` ensures incoming messages older than the activation timestamp are synced silently without triggering historical auto-replies.
-9. **Rebranded & Streamlined UI:**
-   - Rebranded to **WhatsApp CRM**, rebuilt `/dashboard` into a retail KPI + 14-day paid revenue area chart + orders overview, consolidated Knowledge Base (`/knowledge`), Products (`/products`), Inventory (`/inventory`), Orders (`/orders`), and streamlined `/automation` (Media Gallery, Auto-Reply, AI Agent Setup) and `/settings` (`workspace`, `commerce`, `ai`, `team` tabs).
+   - `WhatsappConnectionCard` and `apps/worker/src/workspace-connection.ts` (`agent_configs.enabled` + `enabled_at`) provide a workspace-wide master switch that disconnects/reconnects all paired sessions and stamps `enabledAt` so offline unread backlog is synced silently without triggering historical auto-replies.
+9. **Unified Commerce, KB & Automation Dashboard:**
+   - Retail KPI and 14-day paid revenue overview (`/dashboard`), full order & invoice lifecycle (`/orders`), SKU & variant catalog (`/products`), real-time stock ledger (`/inventory`), structured Knowledge Base (`/knowledge`), Automation studio (`/automation`), and multi-tab Workspace Settings (`/settings`).
 
 ---
 
@@ -577,7 +575,7 @@ pnpm deploy
 
 - **Shared Single D1 Database:** All workspaces share one D1 database (`whatsapp-ai`). Hot paths use composite indexes, trigger-maintained `entity_counts`, and keyset pagination, which comfortably serves small-to-medium self-hosted deployments; per-workspace D1 sharding is not yet implemented.
 - **Semantic Search Only:** Message search relies on Vectorize embeddings (`@cf/baai/bge-m3`). Full-text SQLite FTS search is not enabled yet.
-- **Unofficial WhatsApp Protocol:** Relies on Baileys (`7.0.0-rc14`) linked-device protocol rather than Meta's official Cloud API; upstream protocol changes can require patch updates, and aggressive messaging can trigger WhatsApp account bans.
+- **Unofficial WhatsApp Protocol:** Relies on Baileys (`7.0.0-rc14`) linked-device protocol rather than Meta's official Cloud API; WhatsApp Web protocol changes can require patch updates, and aggressive messaging can trigger WhatsApp account bans.
 - **Report-Only CSP:** `apps/web/src/server.ts` ships `Content-Security-Policy-Report-Only` by default so deployments can verify browser console cleanliness before enforcing strict CSP.
 
 ---
